@@ -34,9 +34,9 @@ const logNotification = async (client, { internalUserId, channel, kind, appointm
 //   internalUserId: uuid получателя (если известен заранее),
 //   appointmentId: uuid приёма (если уведомление о приёме)
 // }
-const sendMaxMessage = async (maxUserId, text, { kind = 'general', internalUserId = null, appointmentId = null, leadMinutes = null, masterName = null } = {}) => {
+const sendMaxMessage = async (maxUserId, text, { kind = 'general', internalUserId = null, appointmentId = null, leadMinutes = null, masterName = null, logText = null } = {}) => {
   if (process.env.NODE_ENV !== 'production' || process.env.DISABLE_NOTIFICATIONS === 'true') {
-    console.log(`🔕 [MAX DEV] Сообщение не отправлено, т.к. это локал или  DISABLE_NOTIFICATIONS (dev): ${text}`);
+    console.log(`🔕 [MAX DEV] Сообщение не отправлено, т.к. это локал или DISABLE_NOTIFICATIONS (dev): ${text}`);
     return;
   }
   if (!maxUserId || !TOKEN) return;
@@ -48,7 +48,7 @@ const sendMaxMessage = async (maxUserId, text, { kind = 'general', internalUserI
     const res = await fetch(`${MAX_API_URL}/messages?user_id=${maxUserId}`, {
       method: 'POST',
       headers: {
-        'Authorization': TOKEN,           // токен без Bearer — как в офиц. примерах
+        'Authorization': TOKEN,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ text, format: 'markdown' })
@@ -75,9 +75,15 @@ const sendMaxMessage = async (maxUserId, text, { kind = 'general', internalUserI
     }
     if (uid) {
       await logNotification(client, {
-    internalUserId: uid, channel: 'max', kind, appointmentId,
-    leadMinutes, text, status: ok ? 'sent' : 'failed', error: errText
-    });
+        internalUserId: uid, 
+        channel: 'max', 
+        kind, 
+        appointmentId,
+        leadMinutes, 
+        text: logText || text,
+        status: ok ? 'sent' : 'failed', 
+        error: errText
+      });
     }
   } catch (e) {
     console.error(`[${now()}] Ошибка журналирования:`, e.message);
@@ -234,9 +240,10 @@ const handleMaxWebhook = async (req, res) => {
         );
 
         if (rows.rowCount === 0) {
-          await sendMaxMessage(senderId, 'Уведомлений пока не было.', { kind: 'bot', internalUserId: me.id });
+          await sendMaxMessage(senderId, 'Уведомлений пока не было.', { kind: 'bot', internalUserId: me.id, logText: 'Запрос /last15 (нет уведомлений)' });
         } else {
-          const list = rows.rows
+          // Формируем полный список для пользователя
+          const fullList = rows.rows
             .map((r, i) => {
               const dt = new Date(r.created_at).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });
               const mark = r.status === 'failed' ? '⚠️' : (r.status === 'skipped' ? '⏭' : '');
@@ -244,10 +251,17 @@ const handleMaxWebhook = async (req, res) => {
               return `${i + 1}. ${dt} ${mark}\n${body}`;
             })
             .join('\n\n');
-          await sendMaxMessage(senderId, `📜 Последние уведомления:\n\n${list}`, { kind: 'bot', internalUserId: me.id });
-        }
-      }
 
+          // 👈 Формируем обрезанный текст для базы (просто факт запроса)
+          const dbLogText = `Запрос /last15 (просмотрено ${rows.rowCount} уведомлений)`;
+
+          await sendMaxMessage(
+            senderId, 
+            `📜 Последние уведомления:\n\n${fullList}`, 
+            { kind: 'bot', internalUserId: me.id, logText: dbLogText } // 👈 Передаем logText
+          );
+        }
+      }  
     // --- /help ---
     } else if (/^\/help/.test(text)) {
       await sendMaxMessage(senderId,

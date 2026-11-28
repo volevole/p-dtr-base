@@ -189,12 +189,40 @@ export default function AdminUsersPage() {
         <div>Загрузка...</div>
       ) : activeTab === 'all' ? (
         /* СПИСОК ВСЕХ ПОЛЬЗОВАТЕЛЕЙ */
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {users.map(u => (
-            <div key={u.id} style={{ border: '1px solid #dee2e6', borderRadius: '8px', padding: isMobile ? '10px' : '15px', backgroundColor: 'white', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        {users.map(u => (
+          <div key={u.id} style={{ border: '1px solid #dee2e6', borderRadius: '8px', padding: isMobile ? '10px' : '15px', backgroundColor: 'white', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            
+            {/* ВЕРХНЯЯ СТРОКА: Аватар и Информация */}
+            <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
               
-              {/* ВЕРХНЯЯ СТРОКА: Информация о пользователе */}
-              <div>
+              {/* 👈 Блок с аватаром */}
+              <div style={{ 
+                width: '48px', 
+                height: '48px', 
+                borderRadius: '50%', 
+                backgroundColor: '#e9ecef', 
+                overflow: 'hidden',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0
+              }}>
+                {u.avatar_url ? (
+                  <img 
+                    src={`${API_URL}/api/curl-proxy-image?url=${encodeURIComponent(u.avatar_url)}&size=S`} 
+                    alt="Аватар" 
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
+                  />
+                ) : (
+                  <span style={{ fontWeight: 'bold', color: '#6c757d', fontSize: '18px' }}>
+                    {u.name?.charAt(0).toUpperCase() || '?'}
+                  </span>
+                )}
+              </div>
+
+              {/* Блок с именем и контактами */}
+              <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 'bold', fontSize: '16px' }}>
                   {u.name || 'Без имени'} {u.is_active ? '🟢' : '🔴'}
                 </div>
@@ -207,87 +235,88 @@ export default function AdminUsersPage() {
                   ))}
                 </div>
               </div>
+            </div>
 
-              {/* НИЖНЯЯ СТРОКА: Статистика (слева) и Кнопки (справа) */}
+            {/* НИЖНЯЯ СТРОКА: Статистика (слева) и Кнопки (справа) */}
+            <div style={{ 
+              display: 'flex', 
+              justifyContent: 'space-between', 
+              alignItems: 'center', 
+              width: '100%',
+              flexWrap: 'nowrap' // 👈 Жестко держим в одну строку
+            }}>
+              
+              {/* БЛОК: Статистика */}
               <div style={{ 
                 display: 'flex', 
-                justifyContent: 'space-between', 
-                alignItems: 'center', 
-                width: '100%',
-                flexWrap: 'nowrap' // 👈 Жестко держим в одну строку
+                gap: isMobile ? '8px' : '15px', 
+                backgroundColor: '#f8f9fa', 
+                padding: isMobile ? '4px 8px' : '5px 12px', 
+                borderRadius: '20px', 
+                border: '1px solid #e9ecef',
+                flexShrink: 0 
               }}>
-                
-                {/* БЛОК: Статистика */}
-                <div style={{ 
-                  display: 'flex', 
-                  gap: isMobile ? '8px' : '15px', 
-                  backgroundColor: '#f8f9fa', 
-                  padding: isMobile ? '4px 8px' : '5px 12px', 
-                  borderRadius: '20px', 
-                  border: '1px solid #e9ecef',
-                  flexShrink: 0 
-                }}>
-                  <div title="Клиентов" style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: isMobile ? '12px' : '13px', color: '#495057' }}>
-                    👥 <strong>{u.clients_count || 0}</strong>
-                  </div>
-                  <div title="Приёмов" style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: isMobile ? '12px' : '13px', color: '#495057' }}>
-                    📅 <strong>{u.appointments_count || 0}</strong>
-                  </div>
+                <div title="Клиентов" style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: isMobile ? '12px' : '13px', color: '#495057' }}>
+                  👥 <strong>{u.clients_count || 0}</strong>
                 </div>
+                <div title="Приёмов" style={{ display: 'flex', alignItems: 'center', gap: '2px', fontSize: isMobile ? '12px' : '13px', color: '#495057' }}>
+                  📅 <strong>{u.appointments_count || 0}</strong>
+                </div>
+              </div>
 
-                {/* БЛОК: Кнопки */}
-                <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+              {/* БЛОК: Кнопки */}
+              <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                <ButtonWithTooltip 
+                  onClick={() => handleOpenRolesModal(u)} 
+                  tooltip="Управление ролями" 
+                  style={{ padding: '8px', backgroundColor: '#e3f2fd', color: '#007bff', border: '1px solid #90caf9', borderRadius: '4px', cursor: 'pointer' }}
+                >
+                  <FaUserShield />
+                </ButtonWithTooltip>
+
+                <ButtonWithTooltip 
+                  onClick={() => handleResetPassword(u.id)} 
+                  tooltip="Сбросить пароль" 
+                  style={{ padding: '8px', backgroundColor: '#fff3cd', color: '#856404', border: '1px solid #ffeeba', borderRadius: '4px', cursor: 'pointer' }}
+                >
+                  <FaKey />
+                </ButtonWithTooltip>
+
+                {/* Кнопка Три точки и контекстное меню */}
+                <div style={{ position: 'relative' }}>
                   <ButtonWithTooltip 
-                    onClick={() => handleOpenRolesModal(u)} 
-                    tooltip="Управление ролями" 
-                    style={{ padding: '8px', backgroundColor: '#e3f2fd', color: '#007bff', border: '1px solid #90caf9', borderRadius: '4px', cursor: 'pointer' }}
+                    onClick={() => setOpenMenuId(openMenuId === u.id ? null : u.id)} 
+                    tooltip="Дополнительные действия" 
+                    style={{ padding: '8px', backgroundColor: '#f8f9fa', color: '#495057', border: '1px solid #dee2e6', borderRadius: '4px', cursor: 'pointer' }}
                   >
-                    <FaUserShield />
+                    <FaEllipsisV />
                   </ButtonWithTooltip>
 
-                  <ButtonWithTooltip 
-                    onClick={() => handleResetPassword(u.id)} 
-                    tooltip="Сбросить пароль" 
-                    style={{ padding: '8px', backgroundColor: '#fff3cd', color: '#856404', border: '1px solid #ffeeba', borderRadius: '4px', cursor: 'pointer' }}
-                  >
-                    <FaKey />
-                  </ButtonWithTooltip>
+                  {/* Выпадающее меню */}
+                  {openMenuId === u.id && (
+                    <>
+                      <div onClick={() => setOpenMenuId(null)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 999 }} />
+                      <div style={{ position: 'absolute', top: '100%', right: 0, marginTop: '5px', backgroundColor: 'white', border: '1px solid #dee2e6', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', zIndex: 1000, minWidth: '180px', overflow: 'hidden' }}>
+                      
+                        <button 
+                          onClick={() => { handleOpenActivity(u.id); setOpenMenuId(null); }} 
+                          style={{ padding: '10px 15px', border: 'none', background: 'transparent', width: '100%', textAlign: 'left', cursor: 'pointer', color: '#007bff', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px', borderBottom: '1px solid #eee' }}
+                        >
+                          📊 Отчёт об активности
+                        </button>
 
-                  {/* Кнопка Три точки и контекстное меню */}
-                  <div style={{ position: 'relative' }}>
-                    <ButtonWithTooltip 
-                      onClick={() => setOpenMenuId(openMenuId === u.id ? null : u.id)} 
-                      tooltip="Дополнительные действия" 
-                      style={{ padding: '8px', backgroundColor: '#f8f9fa', color: '#495057', border: '1px solid #dee2e6', borderRadius: '4px', cursor: 'pointer' }}
-                    >
-                      <FaEllipsisV />
-                    </ButtonWithTooltip>
-
-                    {/* Выпадающее меню */}
-                    {openMenuId === u.id && (
-                      <>
-                        <div onClick={() => setOpenMenuId(null)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 999 }} />
-                        <div style={{ position: 'absolute', top: '100%', right: 0, marginTop: '5px', backgroundColor: 'white', border: '1px solid #dee2e6', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', zIndex: 1000, minWidth: '180px', overflow: 'hidden' }}>
-                        
-                          <button 
-                            onClick={() => { handleOpenActivity(u.id); setOpenMenuId(null); }} 
-                            style={{ padding: '10px 15px', border: 'none', background: 'transparent', width: '100%', textAlign: 'left', cursor: 'pointer', color: '#007bff', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px', borderBottom: '1px solid #eee' }}
-                          >
-                            📊 Отчёт об активности
-                          </button>
-
-                          <button onClick={() => { handleDelete(u.id); setOpenMenuId(null); }} style={{ padding: '10px 15px', border: 'none', background: 'transparent', width: '100%', textAlign: 'left', cursor: 'pointer', color: '#dc3545', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <FaTrash /> Удалить пользователя
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
+                        <button onClick={() => { handleDelete(u.id); setOpenMenuId(null); }} style={{ padding: '10px 15px', border: 'none', background: 'transparent', width: '100%', textAlign: 'left', cursor: 'pointer', color: '#dc3545', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <FaTrash /> Удалить пользователя
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
-          ))}
-        </div>
+          </div>
+        ))}
+      </div>
       ) : (
         /* СПИСОК ЗАЯВОК */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -383,11 +412,28 @@ export default function AdminUsersPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                   
                   {/* Блок 1: Пользователь */}
-                  <div style={{ backgroundColor: '#f8f9fa', padding: '15px', borderRadius: '8px', border: '1px solid #dee2e6' }}>
-                    <h4 style={{ margin: '0 0 10px 0', color: '#0056b3' }}>👤 {activityData.user.name || 'Без имени'}</h4>
-                    <p style={{ margin: '0 0 5px 0', fontSize: '14px' }}><strong>Телефон:</strong> {formatPhone(activityData.user.phone)}</p>
-                    <p style={{ margin: '0 0 5px 0', fontSize: '14px' }}><strong>Последний вход:</strong> {activityData.user.last_login_at ? new Date(activityData.user.last_login_at).toLocaleString('ru-RU') : 'Никогда'}</p>
-                    <p style={{ margin: 0, fontSize: '14px' }}><strong>Зарегистрирован:</strong> {new Date(activityData.user.created_at).toLocaleString('ru-RU')}</p>
+                  <div style={{ backgroundColor: '#f8f9fa', padding: '15px', borderRadius: '8px', border: '1px solid #dee2e6', display: 'flex', gap: '15px', alignItems: 'center' }}>
+                    {/* 👈 Аватар */}
+                    <div style={{ width: '64px', height: '64px', borderRadius: '50%', backgroundColor: '#e9ecef', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                      {activityData.user.avatar_url ? (
+                        <img 
+                          src={`${API_URL}/api/curl-proxy-image?url=${encodeURIComponent(activityData.user.avatar_url)}&size=S`} 
+                          alt="Аватар" 
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
+                        />
+                      ) : (
+                        <span style={{ fontWeight: 'bold', color: '#6c757d', fontSize: '24px' }}>
+                          {activityData.user.name?.charAt(0).toUpperCase() || '?'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div>
+                      <h4 style={{ margin: '0 0 10px 0', color: '#0056b3' }}>{activityData.user.name || 'Без имени'}</h4>
+                      <p style={{ margin: '0 0 5px 0', fontSize: '14px' }}><strong>Телефон:</strong> {formatPhone(activityData.user.phone)}</p>
+                      <p style={{ margin: '0 0 5px 0', fontSize: '14px' }}><strong>Последний вход:</strong> {activityData.user.last_login_at ? new Date(activityData.user.last_login_at).toLocaleString('ru-RU') : 'Никогда'}</p>
+                      <p style={{ margin: 0, fontSize: '14px' }}><strong>Зарегистрирован:</strong> {new Date(activityData.user.created_at).toLocaleString('ru-RU')}</p>
+                    </div>
                   </div>
 
                   {/* Блок 2: Клиенты */}
@@ -471,6 +517,28 @@ export default function AdminUsersPage() {
                         </div>
                       ))}
                     </div>
+                  </div>
+
+                  {/* Блок 7: Последние уведомления */}
+                  <div>
+                    <h4 style={{ margin: '0 0 10px 0', borderBottom: '1px solid #eee', paddingBottom: '5px' }}>🔔 Последние уведомления</h4>
+                    {activityData.notifications && activityData.notifications.length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                        {activityData.notifications.map((n, i) => (
+                          <div key={i} style={{ fontSize: '12px', backgroundColor: '#f8f9fa', padding: '8px', borderRadius: '4px', border: '1px solid #eee', borderLeft: n.status === 'failed' ? '4px solid #dc3545' : '4px solid #28a745' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px', color: '#666' }}>
+                              <span>{new Date(n.created_at).toLocaleString('ru-RU')}</span>
+                              <span style={{ fontWeight: 'bold', color: n.channel === 'max' ? '#0056b3' : '#28a745' }}>
+                                {n.channel.toUpperCase()}
+                              </span>
+                            </div>
+                            <div style={{ color: '#333' }}>{n.text}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p style={{ fontSize: '13px', color: '#666' }}>Уведомлений пока не было.</p>
+                    )}
                   </div>
 
                 </div>

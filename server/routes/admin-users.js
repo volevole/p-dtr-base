@@ -21,23 +21,20 @@ const SUPPORTED_ROLES = [
   // Все роуты — только для admin
   router.use(requireAuth, requireRole('admin'));
   
-    /**
-   * GET /api/admin/users — список всех пользователей
-   */
-  router.get('/', async (req, res) => {
+      router.get('/', async (req, res) => {
     try {
       const client = await connectDB();
       const result = await client.query(`
         SELECT 
           u.id, u.phone, u.name, u.email, u.is_active, 
-          u.created_at, u.last_login_at,
+          u.created_at, u.last_login_at, u.avatar_url, -- 👈 Добавили avatar_url
           COALESCE(ARRAY_AGG(ur.role) FILTER (WHERE ur.role IS NOT NULL), '{}') AS roles,
           -- 👈 Подсчет клиентов и приёмов
           (SELECT COUNT(*) FROM appt_clients c WHERE c.master_id = u.id) AS clients_count,
           (SELECT COUNT(*) FROM appointments a WHERE a.master_id = u.id) AS appointments_count
         FROM users u
         LEFT JOIN user_roles ur ON ur.user_id = u.id
-        GROUP BY u.id
+        GROUP BY u.id -- PostgreSQL обычно требует включать все неагрегированные колонки в GROUP BY
         ORDER BY u.created_at DESC
       `);
       
@@ -274,7 +271,10 @@ const SUPPORTED_ROLES = [
 
     try {
       // 1. Основная инфа о юзере и последний логин
-      const userRes = await client.query('SELECT name, phone, last_login_at, created_at FROM users WHERE id = $1', [id]);
+      const userRes = await client.query(
+        'SELECT name, phone, avatar_url, last_login_at, created_at FROM users WHERE id = $1', 
+        [id]
+      );
       if (userRes.rowCount === 0) return res.status(404).json({ success: false, error: 'Пользователь не найден' });
       
       // 2. Специализации
@@ -353,6 +353,15 @@ const SUPPORTED_ROLES = [
         console.log('Таблица user_settings не найдена');
       }
 
+      // 10. Последние 10 уведомлений
+            const notificationsRes = await client.query(
+        `SELECT channel, kind, status, text, created_at 
+         FROM appt_notifications 
+         WHERE user_id = $1 
+         ORDER BY created_at DESC 
+         LIMIT 10`, [id]
+      );
+
       res.json({
         success: true,
         data: {
@@ -366,6 +375,7 @@ const SUPPORTED_ROLES = [
           appointments: apptsRes.rows,
           authLogs: authLogsRes.rows,
           sessions: sessionsRes.rows,
+          notifications: notificationsRes.rows,
           demoRequests,
           settings
         }

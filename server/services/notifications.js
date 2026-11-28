@@ -102,22 +102,15 @@ const startNotificationCron = () => {
           n.lead_minutes,
           c.name AS client_name,
           s.name AS service_name,
-          l.name AS location_name
+          l.name AS location_name,
+          -- 👈 Получаем массив специализаций мастера
+          COALESCE(
+            (SELECT array_agg(specialization_code) FROM appt_master_specializations WHERE master_id = u.id),
+            '{}'
+          ) AS specializations
         FROM appointments a
         JOIN users u ON u.id = a.master_id
-        -- 👈 Берем лиды из приёма или из user_settings
-        CROSS JOIN LATERAL (
-          SELECT unnest(
-            COALESCE(
-              a.notification_lead_minutes,
-              string_to_array(
-                (SELECT value FROM user_settings WHERE user_id = u.id AND key = 'notification_lead_minutes'),
-                ','
-              )::int[],
-              $1::int[]
-            )
-          ) AS lead_minutes
-        ) n
+        JOIN unnest($1::int[]) AS n(lead_minutes) ON true
         LEFT JOIN appt_clients   c ON c.id = a.client_id
         LEFT JOIN appt_services  s ON s.id = a.service_id
         LEFT JOIN appt_locations l ON l.id = a.location_id
@@ -152,6 +145,12 @@ const startNotificationCron = () => {
           continue;
         }
 
+        // 👈 Вычисляем режим визитера
+        const specs = appt.specializations || [];
+        const isVisitorMode = specs.length === 0 || (specs.length === 1 && specs[0] === 'visitor');
+        const eventWord = isVisitorMode ? 'событию' : 'приёму'; // Для склонения
+        const eventWordNom = isVisitorMode ? 'событие' : 'приём';  
+
         const apptDate = new Date(appt.appointment_date);
         const prepDate = new Date(apptDate.getTime() - (appt.buffer_before_minutes || 0) * 60000);
         const when = leadLabel(appt.lead_minutes);
@@ -163,18 +162,20 @@ const startNotificationCron = () => {
           if (appt.client_name) {
             previewLine = `**${appt.client_name}**`;
           } else if (appt.record_notes) {
-            const notePreview = appt.record_notes.length > 50
-              ? appt.record_notes.substring(0, 47) + '…'
-              : appt.record_notes;
+            // 👈 Берем только первую строку из примечания (до первого \n)
+            const firstLine = appt.record_notes.split('\n')[0];
+            const notePreview = firstLine.length > 50
+              ? firstLine.substring(0, 47) + '…'
+              : firstLine;
             previewLine = `**${notePreview}**`;
           } else {
-            previewLine = `Приём в ${timeStr(apptDate)}`;
+            previewLine = `${eventWordNom} в ${timeStr(apptDate)}`;
           }
 
           // 2. Полное сообщение в стиле карточки приёма
           const lines = [
             previewLine,
-            `⏰ ${when} — подготовка к приёму (в ${timeStr(prepDate)}).`,
+            `⏰ ${when} — подготовка к ${eventWord} (в ${timeStr(prepDate)}).`,
             ``,
             `${timeStr(apptDate)} — ${appt.service_name || 'Приём'} — ${appt.duration_minutes} мин`
           ];
@@ -194,10 +195,12 @@ const startNotificationCron = () => {
         }
 
         // --- FCM (web-push) ---
-        const pushTitle = `${when} — подготовка к приёму`;
+                // --- FCM (web-push) ---
+        const pushTitle = `${when} — подготовка к ${eventWord}`; // 👈 Используем eventWord  подготовка к приёму`;
         const pushBody = appt.client_name
           ? `${appt.client_name}${appt.service_name ? ' — ' + appt.service_name : ''}, в ${timeStr(apptDate)}`
-          : (appt.record_notes || `Приём в ${timeStr(apptDate)}`);
+          : (appt.record_notes || `${eventWordNom.charAt(0).toUpperCase() 
+            + eventWordNom.slice(1)} в ${timeStr(apptDate)}`); // 👈 Используем eventWordNom  `Приём в
 
         const pushOk = await sendPushToUser(appt.master_id, {
           title: pushTitle,

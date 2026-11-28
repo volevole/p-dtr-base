@@ -1,6 +1,12 @@
 // MediaViewer.js - упрощённая версия для всех режимов
 import React, { useState, useEffect } from 'react';
 import API_URL, { config } from './config/api';
+import { Document, Page, pdfjs } from 'react-pdf';
+import 'react-pdf/dist/Page/AnnotationLayer.css';
+import 'react-pdf/dist/Page/TextLayer.css';
+
+// 👈 Тот же воркер, что и в TestRefreshLinks.js
+pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
 function MediaViewer({ media }) {
   const [imageError, setImageError] = useState(false);
@@ -19,6 +25,14 @@ function MediaViewer({ media }) {
   const handleZoomIn = () => setScale(prev => Math.min(prev + 0.5, 5));
   const handleZoomOut = () => setScale(prev => Math.max(prev - 0.5, 1));
   const handleReset = () => { setScale(1); setPosition({ x: 0, y: 0 }); };
+
+  const [numPages, setNumPages] = useState(null);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [showInfo, setShowInfo] = useState(true);
+
+  const onDocumentLoadSuccess = ({ numPages }) => {
+    setNumPages(numPages);
+  };
 
   console.log('[MediaViewer] Component rendered with media:', media?.file_name);
 
@@ -263,39 +277,78 @@ function MediaViewer({ media }) {
 
   const renderDocument = () => {
     if (isPdf) {
-      return (
-        <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-          <iframe 
-            src={displayUrl} 
-            style={{ 
-              width: '97%', 
-              height: '93%', 
-              border: 'none',
-              backgroundColor: 'black'
-            }} 
-            title={media.file_name} 
-          />
-          <div style={{
-            position: 'absolute',
-            bottom: '20px',
-            left: '20px',
-            right: '20px',
-            color: 'white',
-            textShadow: '0 0 10px rgba(0,0,0,0.8)',
-            fontSize: '14px',
-            textAlign: 'center',
-            pointerEvents: 'none'
+      if (loading) {
+        return <div style={{ color: 'white', padding: '20px' }}>⏳ Загрузка PDF...</div>;
+      }
+      
+      if (blobUrl) {
+        return (
+          <div style={{ 
+            width: '100%', 
+            height: '95%', // 👈 Ограничиваем высоту 80%, чтобы не залезать под блок
+            marginBottom: '50px', // 👈 Отступаем снизу, чтобы освободить место под плашку с кнопкой "Закрыть"
+            overflow: 'auto',         
+            display: 'block',         
+            padding: '10px',
+            boxSizing: 'border-box'
           }}>
-            {media.file_name}
+            {/* 👈 Оборачиваем в div, который выровняет по левому краю */}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', width: 'max-content' }}>
+              <Document 
+                file={blobUrl} 
+                onLoadSuccess={onDocumentLoadSuccess}
+                loading={<div style={{ color: 'white' }}>Загрузка документа...</div>}
+                error={<div style={{ color: 'red' }}>Ошибка загрузки PDF</div>}
+              >
+                <Page 
+                  pageNumber={pageNumber} 
+                  scale={isMobile ? 0.8 : 1.2}
+                  renderTextLayer={false} 
+                  renderAnnotationLayer={false}
+                />
+              </Document>
+              
+              {numPages && numPages > 1 && (
+                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '15px', marginTop: '15px', color: 'white', backgroundColor: 'rgba(0,0,0,0.6)', padding: '8px 15px', borderRadius: '20px', alignSelf: 'center' }}>
+                  <button 
+                    disabled={pageNumber <= 1} 
+                    onClick={() => setPageNumber(p => p - 1)}
+                    style={{ background: 'none', border: 'none', color: pageNumber <= 1 ? '#666' : 'white', cursor: pageNumber <= 1 ? 'not-allowed' : 'pointer', fontSize: '18px' }}
+                  >
+                    ◀
+                  </button>
+                  <span style={{ fontSize: '14px' }}>Стр. {pageNumber} из {numPages}</span>
+                  <button 
+                    disabled={pageNumber >= numPages} 
+                    onClick={() => setPageNumber(p => p + 1)}
+                    style={{ background: 'none', border: 'none', color: pageNumber >= numPages ? '#666' : 'white', cursor: pageNumber >= numPages ? 'not-allowed' : 'pointer', fontSize: '18px' }}
+                  >
+                    ▶
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
+        );
+      }
+
+      return (
+        <div style={{ textAlign: 'center', padding: '40px', color: 'white' }}>
+          <div style={{ fontSize: '64px' }}>📄</div>
+          <div style={{ fontWeight: 'bold', marginBottom: '10px', color: 'white' }}>{media.file_name}</div>
+          <p style={{ color: '#ccc', marginBottom: '20px' }}>Не удалось загрузить PDF для просмотра в браузере.</p>
+          <a href={media.public_url || displayUrl} target="_blank" rel="noopener noreferrer" style={{ padding: '10px 20px', backgroundColor: '#007bff', color: 'white', textDecoration: 'none', borderRadius: '4px' }}>
+            Открыть файл на Яндекс.Диске
+          </a>
         </div>
       );
     }
 
+    // Для остальных документов (doc, docx и т.д.)
     return (
       <div style={{ textAlign: 'center', padding: '40px' }}>
         <div style={{ fontSize: '64px' }}>{renderFileIcon()}</div>
-        <div style={{ fontWeight: 'bold', marginBottom: '10px' }}>{media.file_name}</div>
+        <div style={{ fontWeight: 'bold', marginBottom: '10px', color: 'white' }}>{media.file_name}</div>
         <a href={media.public_url || displayUrl} target="_blank" rel="noopener noreferrer" style={{ padding: '10px 20px', backgroundColor: '#007bff', color: 'white', textDecoration: 'none', borderRadius: '4px' }}>
           Открыть файл
         </a>
@@ -408,32 +461,50 @@ function MediaViewer({ media }) {
       
       <div style={{
         position: 'absolute',
-        bottom: '20px',
+        bottom: '1px',
         right: '20px',
         maxWidth: '400px',
-        backgroundColor: 'rgba(9, 165, 79, 0.01)',
+        backgroundColor: 'rgba(0, 17, 97, 0.5)', // 👈 Сделали фон темнее (прозрачность 70%)
         color: 'white',
-        padding: '10px 15px',
+        padding: '1px 15px',
         borderRadius: '8px',
         fontSize: '13px',
         zIndex: 10,
-        backdropFilter: 'blur(8px)',
-        textAlign: 'right'
+        backdropFilter: 'blur(px)',
+        textAlign: 'right',
+        transition: 'all 0.5s ease'
       }}>
-        {media.description && (
-          <div style={{ marginBottom: '8px', padding: '8px', borderRadius: '6px', fontSize: '14px', textAlign: 'right' }}>            
-            {media.description}
+        
+        {/* 👈 Кнопка сворачивания */}
+        <button 
+          onClick={() => setShowInfo(!showInfo)}
+          style={{ 
+            background: 'none', border: 'none', color: '#ccc', cursor: 'pointer', 
+            fontSize: '12px', padding: '0 0 5px 0', display: 'flex', alignItems: 'center', 
+            gap: '5px', marginLeft: 'auto', width: '100%', justifyContent: 'flex-end' 
+          }}
+        >
+          {showInfo ? 'Свернуть ▼' : 'Инфо ▲'}
+        </button>
+
+        {showInfo && (
+          <div>
+            {media.description && (
+              <div style={{ marginBottom: '8px', padding: '8px', borderRadius: '6px', fontSize: '14px', textAlign: 'right' }}>            
+                {media.description}
+              </div>
+            )}        
+            <div style={{ fontSize: '11px', opacity: 0.9, display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' }}>
+              <span>{media.file_name}</span>
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <span>{media.file_type === 'image' ? '🖼️ Изображение' : media.file_type === 'video' ? '🎬 Видео' : '📄 Документ'}</span>
+                {media.width && media.height && <span>📐 {media.width}×{media.height} px</span>}
+                {media.file_size && <span>💾 {(media.file_size / 1024).toFixed(1)} KB</span>}
+                {media.duration_seconds && <span>⏱️ {Math.floor(media.duration_seconds / 60)}:{String(media.duration_seconds % 60).padStart(2, '0')}</span>}
+              </div>
+            </div>
           </div>
-        )}        
-        <div style={{ fontSize: '11px', opacity: 0.7, display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' }}>
-          <span>{media.file_name}</span>
-          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <span>{media.file_type === 'image' ? '🖼️ Изображение' : media.file_type === 'video' ? '🎬 Видео' : '📄 Документ'}</span>
-            {media.width && media.height && <span>📐 {media.width}×{media.height} px</span>}
-            {media.file_size && <span>💾 {(media.file_size / 1024).toFixed(1)} KB</span>}
-            {media.duration_seconds && <span>⏱️ {Math.floor(media.duration_seconds / 60)}:{String(media.duration_seconds % 60).padStart(2, '0')}</span>}
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );
