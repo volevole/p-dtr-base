@@ -15,6 +15,8 @@ const appointmentsServicesRouter = require('./routes/appointments/services');
 const appointmentsScheduleRouter = require('./routes/appointments/schedule');
 const { requireAuth, requireRole } = require('./middleware/auth');
 // require('./services/telegramBot'); пока это не нужно, чтобы не тянуть лишние зависимости. Вернёмся к тлг позже
+const videoSeminarsRouter = require('./routes/video-seminars');
+
 
 // 2. Инициализация
 const app = express();
@@ -104,6 +106,7 @@ app.use('/api/admin/users', adminUsersRoutes);
 app.use('/api/appt', appointmentsSpecializationsRouter);
 app.use('/api/appt', appointmentsServicesRouter);
 app.use('/api/appt/schedule', appointmentsScheduleRouter);
+app.use('/api/video', videoSeminarsRouter);
 
 // ========== МЫШЦЫ ==========
 
@@ -4248,58 +4251,68 @@ app.get('/api/yandex-preview', async (req, res) => {
 
 // Прокси для полного файла через curl
   // Универсальный прокси для полного файла (работает на любой платформе)
-  app.get('/api/curl-proxy-file', async (req, res) => {
-    const { url, size = 'M' } = req.query;
+  // Универсальный прокси для полного файла с поддержкой Range Requests (для видео)
+app.get('/api/curl-proxy-file', async (req, res) => {
+  const { url } = req.query;
+  
+  if (!url) {
+    return res.status(400).json({ error: 'URL parameter is required' });
+  }
+  
+  try {
+    // 1. Получаем прямую ссылку на файл через API Яндекса
+    const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodeURIComponent(url)}`;
+    const yandexRes = await fetch(apiUrl);
+    const yandexData = await yandexRes.json();
     
-    if (!url) {
-      return res.status(400).json({ error: 'URL parameter is required' });
+    if (!yandexData.href) {
+      return res.status(404).json({ error: 'File not found' });
     }
     
-    try {
-      // 1. Получаем прямую ссылку на файл через API Яндекса
-      const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodeURIComponent(url)}`;
-      //console.log('[PROXY-FILE] Fetching download URL from Yandex');
-      
-      const yandexRes = await fetch(apiUrl);
-      const yandexData = await yandexRes.json();
-      
-      if (!yandexData.href) {
-        return res.status(404).json({ error: 'File not found' });
-      }
-      
-      const fileUrl = yandexData.href;
-      //console.log('[PROXY-FILE] Got file URL, downloading...');
-      
-      // 2. Скачиваем файл через fetch (работает везде)
-      const fileResponse = await fetch(fileUrl, {
-        headers: {
-          'Referer': 'https://disk.yandex.ru/',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        }
-      });
-      
-      if (!fileResponse.ok) {
-        throw new Error(`Failed to download file: ${fileResponse.status}`);
-      }
-      
-      const buffer = await fileResponse.arrayBuffer();
-      const contentType = fileResponse.headers.get('content-type') || 'application/octet-stream';
-      const contentLength = fileResponse.headers.get('content-length');
-      
-      console.log('[PROXY-FILE] Downloaded:', buffer.byteLength, 'bytes, type:', contentType);
-      
-      res.set('Content-Type', contentType);
-      if (contentLength) {
-        res.set('Content-Length', contentLength);
-      }
-      res.set('Cache-Control', 'public, max-age=3600');
-      res.send(Buffer.from(buffer));
-      
-    } catch (error) {
-      console.error('[ERROR] /api/curl-proxy-file:', error.message);
-      res.status(500).json({ error: error.message });
+    const fileUrl = yandexData.href;
+    
+    // 2. Пробрасываем заголовок Range от браузера к Яндексу
+    const headers = {
+      'Referer': 'https://disk.yandex.ru/',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+    };
+    if (req.headers.range) {
+      headers['Range'] = req.headers.range;
     }
-  });
+
+    // 3. Скачиваем файл через fetch (или запрашиваем кусок)
+    const fileResponse = await fetch(fileUrl, { headers });
+    
+    if (!fileResponse.ok) {
+      throw new Error(`Failed to download file: ${fileResponse.status}`);
+    }
+    
+    // 4. Пробрасываем статус-код и заголовки ответа от Яндекса
+    res.status(fileResponse.status); // 200 или 206 (Partial Content)
+    
+    const headersToPass = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified'];
+    headersToPass.forEach(h => {
+      const val = fileResponse.headers.get(h);
+      if (val) res.set(h, val);
+    });
+
+    res.set('Cache-Control', 'public, max-age=3600');
+    
+    // 5. Отдаем поток напрямую в ответ (без arrayBuffer!)
+    // 👈 Здесь мы используем stream для передачи данных!
+    if (fileResponse.body.pipe) {
+       fileResponse.body.pipe(res);
+    } else {
+       // Для новых версий node-fetch (если body - это WebStream)
+       const { Readable } = require('stream');
+       Readable.fromWeb(fileResponse.body).pipe(res);
+    }
+    
+  } catch (error) {
+    console.error('[ERROR] /api/curl-proxy-file:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
 
 // Тестовый эндпоинт для отладки превью
 app.get('/api/test-preview', async (req, res) => {
