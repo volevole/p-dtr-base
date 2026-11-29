@@ -52,6 +52,7 @@ import TestRefreshLinks from './TestRefreshLinks';
 import TestImage from './TestImage';
 import SettingsProfilePage from './SettingsProfilePage';
 import AdminUsersPage from './AdminUsersPage';
+import AdminSeminarsPage from './AdminSeminarsPage';
 import './App.css';
 
 const APPOINTMENT_ROLES = ['admin', 'appointments'];
@@ -262,6 +263,12 @@ function App() {
           <Route path="/media-viewer/:id" element={<MediaViewerPage />} />
           <Route path="/environment-info" element={<EnvironmentInfoPage />} />
           <Route path="/settings/profile" element={<SettingsProfilePage />} />
+
+          <Route path="/admin/seminars" element={
+            <RoleRoute allowedRoles={['admin', 'admin_content']}>
+              <AdminSeminarsPage />
+            </RoleRoute>
+          } />
           
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

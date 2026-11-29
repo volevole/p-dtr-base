@@ -328,6 +328,12 @@ function Sidebar({ isOpen, onToggle }) {
                 {hasSystemAccess && (
                   <>
                     <li style={{ marginBottom: '5px' }}>
+                    <Link to="/admin/seminars" className="sidebar-submenu-link" style={getSubMenuItemStyle('/admin/seminars')}>
+                      <div style={getSubMenuIndicatorStyle('/admin/seminars')} />
+                      🎬 Управление семинарами
+                    </Link>
+                  </li> 
+                    <li style={{ marginBottom: '5px' }}>
                       <Link to="/all-media" className="sidebar-submenu-link" style={getSubMenuItemStyle('/all-media')}>
                         <div style={getSubMenuIndicatorStyle('all-media')} />
                         <FaImages style={{ marginRight: '8px', fontSize: '12px' }} />Все медиа
