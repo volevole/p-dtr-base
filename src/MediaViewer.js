@@ -1,5 +1,5 @@
 // MediaViewer.js - упрощённая версия для всех режимов
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import API_URL, { config } from './config/api';
 import { Document, Page, pdfjs } from 'react-pdf';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
@@ -7,6 +7,10 @@ import 'react-pdf/dist/Page/TextLayer.css';
 
 // 👈 Тот же воркер, что и в TestRefreshLinks.js
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+
+// Кеш blob-ссылок: media_id -> blobUrl. Живёт, пока открыта страница —
+// один и тот же файл не перекачивается при каждом открытии плеера.
+const blobCache = new Map();
 
 function MediaViewer({ media }) {
   const [imageError, setImageError] = useState(false);
@@ -29,6 +33,10 @@ function MediaViewer({ media }) {
   const [numPages, setNumPages] = useState(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [showInfo, setShowInfo] = useState(true);
+
+  // Страховка: если blob из кеша оказался мёртвым — один раз перекачиваем из storage
+  const retryRef = useRef(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const onDocumentLoadSuccess = ({ numPages }) => {
     setNumPages(numPages);
@@ -71,81 +79,88 @@ function MediaViewer({ media }) {
   }, []);
 
   // Упрощённая загрузка файла — всегда через blob для embed, для остальных — прямая ссылка
-    useEffect(() => {
+     useEffect(() => {
     const loadFile = async () => {
       const publicUrl = media.public_url;
       const mode = config.YANDEX_DISK_MODE;
 
-      console.log('[MediaViewer] loadFile called', { mode, publicUrl, file_name: media.file_name });
+      console.log('[MediaViewer] loadFile called', { mode, file_name: media.file_name });
 
-      // ===== РЕЖИМ EMBED (работает на локале) =====
+      retryRef.current = false; // новый файл — новая страховка
+
+      // 0. Кеш blob'ов — только для лёгких файлов (картинки, PDF)
+      if (blobCache.has(media.id)) {
+        setBlobUrl(blobCache.get(media.id));
+        return;
+      }
+
+      // 0.5 Видео: прямой стриминг с бэкенда.
+      // Браузер сам запрашивает куски через Range и играет по мере поступления —
+      // в память попадают только буферы по ходу воспроизведения, а не весь файл.
+      const isVideoFile = media.file_type === 'video' || /\.(mp4|webm|mov|avi|mkv)$/i.test(media.file_name || '');
+      if (isVideoFile) {
+        console.log('[MediaViewer] видео — прямой стриминг с бэкенда');
+        setBlobUrl(`${API_URL}/api/video/stream/${media.id}`);
+        return;
+      }
+  
+
+      // ===== РЕЖИМ EMBED =====
       if (mode === 'embed' && publicUrl) {
         setLoading(true);
         setLoadError(false);
         try {
-          // 1. Получаем href от API Яндекса
           const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodeURIComponent(publicUrl)}`;
           const response = await fetch(apiUrl);
           const data = await response.json();
-
-          if (!data.href) {
-            throw new Error('Не удалось получить прямую ссылку');
-          }
-
-          // 2. Загружаем файл по href
+          if (!data.href) throw new Error('Не удалось получить прямую ссылку');
           const fileResponse = await fetch(data.href);
           const blob = await fileResponse.blob();
           const url = URL.createObjectURL(blob);
+          blobCache.set(media.id, url);
           setBlobUrl(url);
         } catch (err) {
           console.error('MediaViewer - Error loading file:', err);
           setLoadError(true);
-          setBlobUrl(media.file_url || media.public_url);
         } finally {
           setLoading(false);
         }
         return;
       }
 
-      // ===== РЕЖИМ CURL (работает на проде) =====
+      // ===== РЕЖИМ CURL =====
       if (mode === 'curl' && publicUrl) {
         setLoading(true);
         setLoadError(false);
         try {
-          // Используем curl-proxy-file на сервере
           const proxyUrl = `${API_URL}/api/curl-proxy-file?url=${encodeURIComponent(publicUrl)}&size=M`;
-          console.log('[MediaViewer] curl mode, proxyUrl:', proxyUrl);
-          
           const response = await fetch(proxyUrl);
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-          }
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const blob = await response.blob();
           const url = URL.createObjectURL(blob);
+          blobCache.set(media.id, url);
           setBlobUrl(url);
         } catch (err) {
           console.error('MediaViewer - Error loading file in curl mode:', err);
           setLoadError(true);
-          setBlobUrl(media.file_url || media.public_url);
         } finally {
           setLoading(false);
         }
         return;
       }
 
-      // ===== РЕЖИМ LEGACY (fallback) =====
-      // Для legacy — используем прямые ссылки из БД
+      // ===== РЕЖИМ LEGACY =====
       setBlobUrl(media.file_url || media.public_url);
     };
 
     loadFile();
 
     return () => {
-      if (blobUrl && blobUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(blobUrl);
-      }
+      // blob'ы живут в blobCache и переиспользуются — здесь ничего не отзываем
     };
-  }, [media.public_url, media.file_url]);
+  }, [media.id, media.public_url, media.file_url, reloadKey]);
+
+
 
   const formatDuration = (seconds) => {
     if (!seconds) return '';
@@ -211,6 +226,20 @@ function MediaViewer({ media }) {
     );
   }
 
+  const handleVideoError = () => {
+    // Blob из кеша оказался мёртвым (например, отозван где-то ранее) —
+    // выкидываем его из кеша и перекачиваем один раз.
+    if (blobUrl && blobUrl.startsWith('blob:') && !retryRef.current) {
+      retryRef.current = true;
+      blobCache.delete(media.id);
+      setBlobUrl(null);
+      setReloadKey(k => k + 1);
+      console.warn('[MediaViewer] мёртвый blob из кеша — перекачиваем из storage');
+      return;
+    }
+    setVideoError(true);
+  };
+
   const renderVideo = () => {
     if (videoError) {
       return (
@@ -226,9 +255,23 @@ function MediaViewer({ media }) {
       );
     }
 
+    if (loading || !displayUrl) {
+      return (
+        <div style={{ textAlign: 'center', padding: '40px' }}>
+          <div style={{ fontSize: '48px' }}>⏳</div>
+          <div>Загрузка видео…</div>
+        </div>
+      );
+    }
+
     return (
       <div>
-        <video controls style={{ maxWidth: '100%', maxHeight: '70vh' }} onError={() => setVideoError(true)}>
+        <video
+          key={reloadKey}
+          controls
+          style={{ maxWidth: '100%', maxHeight: '70vh' }}
+          onError={handleVideoError}
+        >
           <source src={displayUrl} />
         </video>
         <div style={{ marginTop: '15px', padding: '10px', backgroundColor: '#f8f9fa', borderRadius: '6px', textAlign: 'left' }}>
@@ -509,5 +552,11 @@ function MediaViewer({ media }) {
     </div>
   );
 }
+
+// Освобождаем blob-ссылки кеша, когда пользователь покидает страницу
+/* window.addEventListener('beforeunload', () => {
+  blobCache.forEach(url => URL.revokeObjectURL(url));
+  blobCache.clear();
+}); */
 
 export default MediaViewer;

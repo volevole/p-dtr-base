@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { FaPlus, FaTrash, FaEdit, FaChevronDown, FaChevronRight, FaVideo, FaImage } from 'react-icons/fa';
 import API_URL from './config/api';
 import ButtonWithTooltip from './components/ButtonWithTooltip';
+import { useNavigate, useLocation } from 'react-router-dom';
 
 export default function AdminSeminarsPage() {
   const [seminars, setSeminars] = useState([]);
@@ -25,9 +26,30 @@ export default function AdminSeminarsPage() {
   const [addingSectionFor, setAddingSectionFor] = useState(null); // ID семинара, к которому добавляем раздел
   const [newSectionTitle, setNewSectionTitle] = useState('');
 
-  const [addingCardFor, setAddingCardFor] = useState(null); // ID раздела, к которому добавляем карточку
+    const [addingCardFor, setAddingCardFor] = useState(null); // ID раздела, к которому добавляем карточку
   const [newCardTitle, setNewCardTitle] = useState('');
   const [newCardDesc, setNewCardDesc] = useState('');
+
+  // Черновики порядка: { [id]: текст из поля } — сохраняются по кнопке «✓»
+  const [sectionOrderDrafts, setSectionOrderDrafts] = useState({});
+  const [cardOrderDrafts, setCardOrderDrafts] = useState({});
+
+
+  const navigate = useNavigate();
+
+    const location = useLocation();
+
+    // Возврат из редактирования карточки: раскрываем дерево ровно до той карточки,
+    // которую редактировали, и подтягиваем данные разделов/карточек для отображения
+    useEffect(() => {
+        const st = location.state;
+        if (st?.openCardId && st?.seminarId && st?.sectionId) {
+        setExpandedSeminars(prev => ({ ...prev, [st.seminarId]: true }));
+        setExpandedSections(prev => ({ ...prev, [st.sectionId]: true }));
+        fetchSections(st.seminarId);
+        fetchCards(st.sectionId);
+        }
+    }, []);
 
   const isMobile = window.innerWidth <= 768;
 
@@ -87,6 +109,42 @@ export default function AdminSeminarsPage() {
     }
   };
 
+    // Русские формы слова: pluralize(2, 'раздел', 'раздела', 'разделов') → 'раздела'
+    const pluralize = (n, one, few, many) => {
+    const mod10 = n % 10, mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) return one;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
+    return many;
+    };
+
+    // Общий confirm для удаления: показывает до 2 элементов и сворачивает остальное
+    const confirmWithList = (title, items, unitOne, unitFew, unitMany) => {
+    let message = title;
+    if (items && items.length > 0) {
+        const shown = items.slice(0, 2).map(n => typeof n === 'string' ? n : n.title).join('\n');
+        message += `\n\n   ${shown}`;
+        const rest = items.length - 2;
+        if (rest > 0) {
+        message += `\nи ещё ${rest} ${pluralize(rest, unitOne, unitFew, unitMany)}`;
+        }
+    }
+    message += '\n\nДействие необратимо.';
+    return window.confirm(message);
+    };
+
+    // Подтянуть дочерние элементы для confirm (возвращает массив названий или null)
+    const fetchChildrenTitles = async (url) => {
+    try {
+        const res = await fetch(url, { credentials: 'include' });
+        const data = await res.json();
+        if (data.success && Array.isArray(data.data)) {
+        return data.data.map(x => x.title);
+        }
+    } catch (err) { /* без списка — просто confirm с текстом */ }
+    return null;
+    };
+
+
   // Создание семинара
   const handleCreateSeminar = async (e) => {
     e.preventDefault();
@@ -110,15 +168,21 @@ export default function AdminSeminarsPage() {
   };
 
   // Удаление семинара
-  const handleDeleteSeminar = async (seminar) => {
-    if (!window.confirm(`Удалить семинар "${seminar.title}" со всеми разделами и карточками?`)) return;
+    const handleDeleteSeminar = async (seminar) => {
+    const sections = await fetchChildrenTitles(`${API_URL}/api/video/seminars/${seminar.id}/sections`);
+    const ok = confirmWithList(
+        `Удалить семинар "${seminar.title}"${sections?.length ? ` и все его разделы (${sections.length} ${pluralize(sections.length, 'раздел', 'раздела', 'разделов')})?` : '?'}`,
+        sections,
+        'раздела', 'разделов', 'разделов'
+    );
+    if (!ok) return;
     try {
-      await fetch(`${API_URL}/api/video/seminars/${seminar.id}`, { method: 'DELETE', credentials: 'include' });
-      setSeminars(seminars.filter(s => s.id !== seminar.id));
+        await fetch(`${API_URL}/api/video/seminars/${seminar.id}`, { method: 'DELETE', credentials: 'include' });
+        setSeminars(seminars.filter(s => s.id !== seminar.id));
     } catch (err) {
-      alert('Ошибка удаления: ' + err.message);
+        alert('Ошибка удаления: ' + err.message);
     }
-  };
+    };
 
   // Создание раздела
   const handleCreateSection = async (seminarId) => {
@@ -170,17 +234,19 @@ export default function AdminSeminarsPage() {
     }
   };
 
-    // Редактирование семинара
+    // Редактирование семинара: название + описание (оба показываются на витрине)
   const handleEditSeminar = async (seminar) => {
     const newTitle = window.prompt('Изменить название семинара:', seminar.title);
-    if (newTitle === null || newTitle.trim() === seminar.title) return;
+    if (newTitle === null || newTitle.trim() === '') return;
+    const newDesc = window.prompt('Описание семинара (показывается на витрине):', seminar.description || '');
+    if (newDesc === null) return;
 
     try {
       const res = await fetch(`${API_URL}/api/video/seminars/${seminar.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ title: newTitle.trim() })
+        body: JSON.stringify({ title: newTitle.trim(), description: newDesc })
       });
       const data = await res.json();
       if (data.success) {
@@ -189,50 +255,154 @@ export default function AdminSeminarsPage() {
     } catch (err) { alert(err.message); }
   };
 
-  // Редактирование раздела
+  // Переключение публичного доступа семинара
+  const handleTogglePublic = async (seminar, isPublic) => {
+    try {
+      const res = await fetch(`${API_URL}/api/video/seminars/${seminar.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ is_public: isPublic })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSeminars(seminars.map(s => s.id === seminar.id ? data.data : s));
+      }
+    } catch (err) { alert(err.message); }
+  };
+
+
+  // Редактирование раздела: название + описание (описание показывается на витрине)
   const handleEditSection = async (section, seminarId) => {
     const newTitle = window.prompt('Изменить название раздела:', section.title);
-    if (newTitle === null || newTitle.trim() === section.title) return;
+    if (newTitle === null || newTitle.trim() === '') return;
+    const newDesc = window.prompt('Описание раздела (показывается на витрине):', section.description || '');
+    if (newDesc === null) return;
 
     try {
       const res = await fetch(`${API_URL}/api/video/sections/${section.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ title: newTitle.trim() })
+        body: JSON.stringify({ title: newTitle.trim(), description: newDesc })
       });
       const data = await res.json();
       if (data.success) {
-        setSectionsData(prev => ({
-          ...prev,
-          [seminarId]: prev[seminarId].map(s => s.id === section.id ? data.data : s)
-        }));
+        // PUT меняет и порядок может сместиться — перечитываем разделы заново
+        fetchSections(seminarId);
       }
     } catch (err) { alert(err.message); }
   };
 
-  // Редактирование карточки
-  const handleEditCard = async (card, sectionId) => {
-    const newTitle = window.prompt('Изменить заголовок карточки:', card.title);
-    if (newTitle === null) return;
+  // Сохранение порядка раздела (кнопка «✓» рядом с числовым полем)
+  const handleSaveSectionOrder = async (section, seminarId) => {
+    const raw = sectionOrderDrafts[section.id];
+    if (raw === undefined || raw === '') return;
+    const order = parseInt(raw, 10);
+    if (isNaN(order)) { alert('Порядок — целое число'); return; }
+    try {
+      const res = await fetch(`${API_URL}/api/video/sections/${section.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ order_index: order })
+      });
+      const data = await res.json();
+      if (data.success) {
+        fetchSections(seminarId); // перечитываем — список пересортируется
+        setSectionOrderDrafts(prev => { const n = { ...prev }; delete n[section.id]; return n; });
+      }
+    } catch (err) { alert(err.message); }
+  };
 
-    // Для описания тоже можно спросить, но пока только заголовок для простоты
+  // Сохранение порядка карточки (кнопка «✓» рядом с числовым полем)
+  const handleSaveCardOrder = async (card, sectionId) => {
+    const raw = cardOrderDrafts[card.id];
+    if (raw === undefined || raw === '') return;
+    const order = parseInt(raw, 10);
+    if (isNaN(order)) { alert('Порядок — целое число'); return; }
     try {
       const res = await fetch(`${API_URL}/api/video/cards/${card.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ title: newTitle.trim(), description: card.description })
+        body: JSON.stringify({ order_index: order })
       });
       const data = await res.json();
       if (data.success) {
-        setCardsData(prev => ({
-          ...prev,
-          [sectionId]: prev[sectionId].map(c => c.id === card.id ? data.data : c)
-        }));
+        fetchCards(sectionId); // перечитываем — список пересортируется
+        setCardOrderDrafts(prev => { const n = { ...prev }; delete n[card.id]; return n; });
       }
     } catch (err) { alert(err.message); }
   };
+
+
+   // Удаление раздела
+    const handleDeleteSection = async (section, seminarId) => {
+    // Берём уже загруженные карточки (объекты) или подтягиваем
+    let cards = cardsData[section.id];
+    if (Array.isArray(cards)) {
+        // Уже в состоянии — это объекты, берём из них только названия
+        cards = cards.map(c => c.title);
+    } else {
+        cards = await fetchChildrenTitles(`${API_URL}/api/video/cards/section/${section.id}`);
+    }
+    const titles = Array.isArray(cards) ? cards : null;
+    const ok = confirmWithList(
+        `Удалить раздел "${section.title}"${titles?.length ? ` и все его карточки (${titles.length} ${pluralize(titles.length, 'карточка', 'карточки', 'карточек')})?` : '?'}`,
+        titles,
+        'карточки', 'карточек', 'карточек'
+    );
+    if (!ok) return;
+    try {
+        const res = await fetch(`${API_URL}/api/video/sections/${section.id}`, { method: 'DELETE', credentials: 'include' });
+        const data = await res.json();
+        if (data.success) {
+        setSectionsData(prev => ({
+            ...prev,
+            [seminarId]: (prev[seminarId] || []).filter(s => s.id !== section.id)
+        }));
+        setCardsData(prev => { const copy = { ...prev }; delete copy[section.id]; return copy; });
+        setExpandedSections(prev => { const copy = { ...prev }; delete copy[section.id]; return copy; });
+        } else {
+        alert('Ошибка: ' + (data.error || 'Не удалось удалить раздел'));
+        }
+    } catch (err) {
+        alert('Ошибка удаления: ' + err.message);
+    }
+    };
+
+
+  // Редактирование карточки
+const handleEditCard = async (card, sectionId, seminarId) => {
+    navigate(`/admin/videoseminarcard/${card.id}`, {
+      state: { seminarId, sectionId }
+    });
+
+
+  };
+
+    // Удаление карточки (если ещё не сделано — вот готовая версия)
+    const handleDeleteCard = async (card, sectionId) => {
+    // Когда появится CRUD медиа — здесь подставим запрос медиафайлов карточки;
+    // пока медиа в confirm не выводим
+    const ok = confirmWithList(`Удалить карточку "${card.title}"?`, null);
+    if (!ok) return;
+    try {
+        const res = await fetch(`${API_URL}/api/video/cards/${card.id}`, { method: 'DELETE', credentials: 'include' });
+        const data = await res.json();
+        if (data.success) {
+        setCardsData(prev => ({
+            ...prev,
+            [sectionId]: (prev[sectionId] || []).filter(c => c.id !== card.id)
+        }));
+        } else {
+        alert('Ошибка: ' + (data.error || 'Не удалось удалить карточку'));
+        }
+    } catch (err) {
+        alert('Ошибка удаления: ' + err.message);
+    }
+    };
 
   if (loading) return <div style={{ padding: '20px' }}>Загрузка...</div>;
 
@@ -277,11 +447,44 @@ export default function AdminSeminarsPage() {
               style={{ padding: '15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', backgroundColor: expandedSeminars[seminar.id] ? '#f8f9fa' : 'white' }}
               onClick={() => toggleSeminar(seminar.id)}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 'bold', color: '#0d47a1' }}>
-                {expandedSeminars[seminar.id] ? <FaChevronDown /> : <FaChevronRight />}
-                {seminar.title}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 'bold', color: '#0d47a1' }}>
+                  {expandedSeminars[seminar.id] ? <FaChevronDown /> : <FaChevronRight />}
+                  {seminar.title}
+                </div>
+                {seminar.description && (
+                  <div style={{ fontSize: '12px', color: '#6c757d', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '300px' }}>
+                    {seminar.description}
+                  </div>
+                )}
               </div>
-              <div style={{ display: 'flex', gap: '10px' }}>
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                {/* Публичный доступ: чекбокс + кнопка копирования ссылки для рассылки */}
+                <label onClick={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#495057', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={!!seminar.is_public}
+                    onChange={(e) => handleTogglePublic(seminar, e.target.checked)}
+                  />
+                  Публичный
+                </label>
+                {seminar.is_public && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                                            // Приложение живёт под basename /larchik — публичная ссылка должна его содержать
+                      const base = process.env.PUBLIC_URL || '/larchik';
+                      const link = `${window.location.origin}${base}/seminar/public/${seminar.id}`;
+                      const text = `${seminar.title}\n${link}`;
+                      navigator.clipboard.writeText(text)
+                        .then(() => alert('Скопировано в буфер:\n\n' + text))
+                        .catch(() => window.prompt('Скопируйте вручную:', text));
+                    }}
+                    style={{ background: 'none', border: '1px solid #90caf9', color: '#007bff', borderRadius: '4px', fontSize: '12px', padding: '2px 8px', cursor: 'pointer' }}
+                  >
+                    🔗 Ссылка
+                  </button>
+                )}
                 <button onClick={(e) => { e.stopPropagation(); handleEditSeminar(seminar); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
                   <FaEdit />
                 </button>
@@ -289,6 +492,7 @@ export default function AdminSeminarsPage() {
                   <FaTrash />
                 </button>
               </div>
+
             </div>
 
             {/* Разделы внутри семинара */}
@@ -301,26 +505,46 @@ export default function AdminSeminarsPage() {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     {sectionsData[seminar.id].map(section => (
-                      <div key={section.id} style={{ border: '1px solid #dee2e6', borderRadius: '6px', backgroundColor: 'white' }}>
-                        
-                        {/* Заголовок раздела */}
+                      <div key={section.id} style={{ border: '1px solid #dee2e6', borderRadius: '6px', backgroundColor: 'white' }}>                        
+                       {/* Заголовок раздела */}
                         <div 
                           style={{ padding: '10px 15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', fontWeight: 'bold', color: '#495057' }}
                           onClick={() => toggleSection(section.id)}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                             {expandedSections[section.id] ? <FaChevronDown size={12} /> : <FaChevronRight size={12} />}
-                            {section.title}
+                            <span>{section.title}</span>
+                            {section.description && (
+                              <span style={{ fontSize: '12px', color: '#6c757d', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {section.description}
+                              </span>
+                            )}
                           </div>
-                          <div style={{ display: 'flex', gap: '8px' }}>
+                          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                            {/* Порядок раздела: число + сохранение по кнопке */}
+                            <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <input
+                                type="number"
+                                value={sectionOrderDrafts[section.id] ?? section.order_index ?? 0}
+                                onChange={e => setSectionOrderDrafts(p => ({ ...p, [section.id]: e.target.value }))}
+                                style={{ width: '50px', padding: '2px 4px', border: '1px solid #ddd', borderRadius: '4px', fontSize: '12px' }}
+                                title="Порядок раздела"
+                              />
+                              {sectionOrderDrafts[section.id] !== undefined && sectionOrderDrafts[section.id] !== '' && (
+                                <button onClick={() => handleSaveSectionOrder(section, seminar.id)} style={{ padding: '2px 8px', background: '#28a745', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '12px' }}>
+                                  ✓
+                                </button>
+                              )}
+                            </div>
                             <button onClick={(e) => { e.stopPropagation(); handleEditSection(section, seminar.id); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer', fontSize: '12px' }}>
                               <FaEdit size={12} />
                             </button>
-                            <button onClick={(e) => { e.stopPropagation(); /*handleDeleteSection(section.id, seminar.id); */}} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer', fontSize: '12px' }}>
-                              Удалить
+                            <button onClick={(e) => { e.stopPropagation(); handleDeleteSection(section, seminar.id); }} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer', fontSize: '12px' }}>
+                              <FaTrash />
                             </button>
                           </div>
                         </div>
+
 
                         {/* Карточки внутри раздела */}
                         {expandedSections[section.id] && (
@@ -330,16 +554,34 @@ export default function AdminSeminarsPage() {
                             ) : cardsData[section.id].length === 0 ? (
                               <div style={{ color: '#666', fontSize: '13px' }}>Карточек пока нет.</div>
                             ) : (
-                                                            cardsData[section.id].map(card => (
+                                                                cardsData[section.id].map(card => (
                                 <div key={card.id} style={{ padding: '8px', borderBottom: '1px dashed #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                                    {/* Порядок карточки: число + сохранение по кнопке */}
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                      <input
+                                        type="number"
+                                        value={cardOrderDrafts[card.id] ?? card.order_index ?? 0}
+                                        onChange={e => setCardOrderDrafts(p => ({ ...p, [card.id]: e.target.value }))}
+                                        style={{ width: '50px', padding: '2px 4px', border: '1px solid #ddd', borderRadius: '4px', fontSize: '12px' }}
+                                        title="Порядок карточки"
+                                      />
+                                      {cardOrderDrafts[card.id] !== undefined && cardOrderDrafts[card.id] !== '' && (
+                                        <button onClick={() => handleSaveCardOrder(card, section.id)} style={{ padding: '2px 8px', background: '#28a745', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '12px' }}>
+                                          ✓
+                                        </button>
+                                      )}
+                                    </div>
                                     {card.title}
-                                    <button onClick={() => handleEditCard(card, section.id)} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
+                                    <button onClick={() => handleEditCard(card, section.id, seminar.id)} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
                                       <FaEdit size={12} />
+                                    </button>
+                                    <button onClick={() => handleDeleteCard(card, section.id)} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer' }}>
+                                        <FaTrash size={12} />
                                     </button>
                                   </div>
                                   <div style={{ fontSize: '12px', color: '#666' }}>
-                                    {card.media?.length || 0} медиа
+                                    {card.fragment_count || 0} медиа
                                   </div>
                                 </div>
                               ))

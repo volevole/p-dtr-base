@@ -9,39 +9,63 @@ if (!fs.existsSync(STORAGE_DIR)) {
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
 }
 
-// 👈 Берем порт из .env сервера (по умолчанию 3001)
-const PORT = process.env.PORT || 3001; 
-// 👈 Стучимся на localhost, так как этот код выполняется на том же сервере
-const LOCAL_API = `http://127.0.0.1:${PORT}`; 
+const PORT = process.env.PORT || 3001;
+const LOCAL_API = `http://127.0.0.1:${PORT}`;
+
+// Content-Type по расширению — браузер играет формат, а не угадывает его
+const CONTENT_TYPES = {
+  '.mp4':  'video/mp4',
+  '.webm': 'video/webm',
+  '.mov':  'video/quicktime',
+  '.avi':  'video/x-msvideo',
+  '.mkv':  'video/x-matroska',
+};
+
+// Замок от гонки: несколько одновременных запросов на один файл
+// не должны качать его параллельно в один и тот же путь.
+const downloadInProgress = new Map(); // mediaFileId -> Promise<filePath>
 
 /**
- * Скачивает видеофайл с Яндекс.Диска через наш внутренний прокси.
- * 
- * Зачем нужна: чтобы не грузить видео целиком в память сервера (что убьет сервер на больших файлах),
- * мы стримим его напрямую на диск. Браузер потом получает файл через эндпоинт /api/video/stream/:id,
- * который поддерживает Range Requests (перемотку).
- * 
- * Если файл уже есть в кэше (в папке storage/videos), функция не скачивает его повторно.
+ * Гарантирует наличие видео в кэше. Возвращает локальный путь к файлу.
  */
-const downloadVideo = async (mediaId, yadiskUrl) => {
-  const fileName = `${mediaId}.mp4`;
-  const filePath = path.join(STORAGE_DIR, fileName);
+const ensureVideoCached = async (mediaFileId) => {
+  const client = await connectDB();
+  const mediaRes = await client.query(
+    'SELECT public_url, file_name FROM media_files WHERE id = $1',
+    [mediaFileId]
+  );
+  await client.release?.();
+
+  const row = mediaRes.rows[0];
+  if (!row?.public_url) throw new Error(`Для медиа ${mediaFileId} нет public_url в media_files`);
+
+  // Настоящее расширение из имени файла, с запасным вариантом .mp4
+  const ext = path.extname(row.file_name || '').toLowerCase() || '.mp4';
+  if (!CONTENT_TYPES[ext]) throw new Error(`Неподдерживаемый видеоформат: ${ext}`);
+
+  const filePath = path.join(STORAGE_DIR, `${mediaFileId}${ext}`);
 
   if (fs.existsSync(filePath)) {
-    console.log(`[VIDEO] Файл ${fileName} уже есть в кэше (пропускаем скачивание).`);
-    return fileName;
+    return filePath;
   }
 
-  console.log(`[VIDEO] ⏱️ Начало скачивания ${mediaId} через прокси...`);
-  const startTime = Date.now();
-  
-  try {
+  // Уже качаем этот файл? Все остальные запросы просто дождутся того же Promise
+  if (downloadInProgress.has(mediaFileId)) {
+    console.log(`[VIDEO] ⏳ ${mediaFileId}: скачивание уже идёт, ждём`);
+    return downloadInProgress.get(mediaFileId);
+  }
+
+  const task = (async () => {
+    console.log(`[VIDEO] ⏱️ Кэш пуст, скачивание ${mediaFileId}${ext} через прокси...`);
+    const startTime = Date.now();
+
+    const yadiskUrl = row.public_url;
+
     const proxyUrl = `${LOCAL_API}/api/curl-proxy-file?url=${encodeURIComponent(yadiskUrl)}&size=L`;
-    const response = await fetch(proxyUrl); 
+    const response = await fetch(proxyUrl);
     if (!response.ok) throw new Error(`Ошибка прокси: HTTP ${response.status}`);
 
     const fileStream = fs.createWriteStream(filePath);
-    
     await new Promise((resolve, reject) => {
       if (response.body && typeof response.body.getReader === 'function') {
         Readable.fromWeb(response.body).pipe(fileStream);
@@ -52,65 +76,49 @@ const downloadVideo = async (mediaId, yadiskUrl) => {
       fileStream.on('error', reject);
     });
 
-    const endTime = Date.now();
-    const durationSec = ((endTime - startTime) / 1000).toFixed(2);
-    
-    console.log(`[VIDEO] ✅ Скачано за ${durationSec} сек. Файл: ${fileName}.`);
-    
-    const client = await connectDB();
-    await client.query('UPDATE videoseminar_media SET local_filename = $1 WHERE id = $2', [fileName, mediaId]);
-    
-    return fileName;
-  } catch (error) {
-    console.error('[VIDEO ERROR] Ошибка скачивания через прокси:', error.message);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    throw error;
-  }
+    const durationSec = ((Date.now() - startTime) / 1000).toFixed(2);
+    console.log(`[VIDEO] ✅ Скачано за ${durationSec} сек. Файл: ${mediaFileId}${ext}.`);
+    return filePath;
+  })().finally(() => downloadInProgress.delete(mediaFileId));
+
+  downloadInProgress.set(mediaFileId, task);
+  return task;
 };
 
-// streamVideo оставляем без изменений (он у нас уже правильный, с Range Requests)
+/**
+ * Отдаёт видеофайл со стримингом и поддержкой Range-запросов (перемотка).
+ */
 const streamVideo = (req, res, filePath) => {
-  if (!fs.existsSync(filePath)) {
-    console.error(`[VIDEO STREAM] Файл не найден: ${filePath}`);
-    return res.status(404).json({ success: false, error: 'Файл не найден' });
-  }
-
   const stat = fs.statSync(filePath);
   const fileSize = stat.size;
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = CONTENT_TYPES[ext] || 'video/mp4';
   const range = req.headers.range;
 
-  // 👈 Логируем запрос
-  console.log(`[VIDEO STREAM] ⏱️ Запрос: Range: ${range || 'нет'}, Размер файла: ${(fileSize / 1024 / 1024).toFixed(2)} MB`);
-
   if (range) {
-    const parts = range.replace(/bytes=/, "").split("-");
+    // Запрос куска файла: bytes=start-end — так работает перемотка
+    const parts = range.replace(/bytes=/, '').split('-');
     const start = parseInt(parts[0], 10);
     const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-    
-    if (start >= fileSize) {
-      return res.status(416).send('Requested range not satisfiable');
-    }
+    const chunkSize = end - start + 1;
 
-    const chunksize = (end - start) + 1;
-    const file = fs.createReadStream(filePath, { start, end });
-    
-    const head = {
+    const stream = fs.createReadStream(filePath, { start, end });
+    res.writeHead(206, {
       'Content-Range': `bytes ${start}-${end}/${fileSize}`,
       'Accept-Ranges': 'bytes',
-      'Content-Length': chunksize,
-      'Content-Type': 'video/mp4',
-    };
-    
-    res.writeHead(206, head);
-    file.pipe(res);
+      'Content-Length': chunkSize,
+      'Content-Type': contentType,
+    });
+    stream.pipe(res);
   } else {
-    const head = {
+    // Запрос целиком — фронт качает blob
+    res.writeHead(200, {
       'Content-Length': fileSize,
-      'Content-Type': 'video/mp4',
-    };
-    res.writeHead(200, head);
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+    });
     fs.createReadStream(filePath).pipe(res);
   }
 };
 
-module.exports = { downloadVideo, streamVideo, STORAGE_DIR };
+module.exports = { ensureVideoCached, streamVideo, STORAGE_DIR };

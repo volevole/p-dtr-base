@@ -1,0 +1,473 @@
+// SeminarsViewPage.js — витрина видео-семинаров для конечного пользователя.
+// mode="app" — внутри Ларчика (сайдбар, список всех семинаров);
+// mode="public" — публичная ссылка без логина (один семинар, только is_public).
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import API_URL from './config/api';
+import MediaViewer from './MediaViewer';
+
+// секунды → «мм:сс»
+const fmtTime = (s) => {
+  if (s == null) return '00:00';
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+};
+
+// Превью медиа для витрины: картинка — превью Я.Диска; документ — заглушка;
+// видео — скрин 1-го фрагмента этого видео в карточке (или заглушка)
+const mediaPreviewUrl = (item, fragments) => {
+  if (item.file_type === 'video') {
+    const f = (fragments || [])
+      .filter(fr => fr.media_file_id === item.id && fr.thumbnail_time != null)
+      .sort((a, b) => a.thumbnail_time - b.thumbnail_time)[0];
+    return f
+      ? `${API_URL}/api/video/thumb/${f.id}/${f.thumbnail_time}`
+      : `${API_URL}/api/video/poster/${item.id}/0`; // постер по нулевому кадру
+  }
+  if (item.file_type === 'image') {
+    // Прокси надёжнее прямых ссылок: сервер сам получает свежую ссылку на каждый запрос,
+    // истёкшие подписи Я.Диска не страшны. Прямая ссылка — запасной путь.
+    if (item.file_url) return `${API_URL}/api/curl-proxy-image?url=${encodeURIComponent(item.file_url)}&size=L`;
+    if (item.thumbnail_url) return item.thumbnail_url;
+  }
+  return null;
+};
+
+
+const placeholderIcon = (item) => {
+  if (item.file_type === 'video') return '🎬';
+  if (item.file_type === 'document') return '📄';
+  return '📎';
+};
+
+// Заглушка вместо превью
+const MediaPlaceholder = ({ height, fontSize }) => (
+  <div style={{
+    height: height, width: '100%', borderRadius: '6px', border: '1px solid #dee2e6',
+    backgroundColor: '#f1f3f5', display: 'flex', alignItems: 'center', justifyContent: 'center',
+    fontSize: fontSize, color: '#adb5bd'
+  }}>
+    🎬
+  </div>
+);
+
+// FragmentPlayer — плеер фрагмента: старт с «Начала», стоп на «Конце»,
+// переключатель «Фрагмент / Целиком» — без перезагрузки видео
+function FragmentPlayer({ media, fragment, onClose }) {
+  const [full, setFull] = useState(false);
+  const videoRef = useRef(null);
+
+  // перемотка на начало фрагмента — при загрузке метаданных и при возврате из «целиком»
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || full || !fragment) return;
+    const seek = () => { v.currentTime = fragment.start_time || 0; };
+    if (v.readyState >= 1) seek();
+    else v.addEventListener('loadedmetadata', seek, { once: true });
+  }, [full, fragment]);
+
+  // стоп на «Конце» фрагмента
+  const handleTimeUpdate = () => {
+    const v = videoRef.current;
+    if (!v || full || !fragment) return;
+    if (fragment.end_time != null && v.currentTime >= fragment.end_time) v.pause();
+  };
+
+  return (
+    <div style={{
+      position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 2000,
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '15px'
+    }} onClick={onClose}>
+      <div style={{ maxWidth: '900px', width: '100%' }} onClick={e => e.stopPropagation()}>
+        <video
+          ref={videoRef}
+          src={`${API_URL}/api/video/stream/${media.id}`}
+          controls
+          autoPlay
+          onTimeUpdate={handleTimeUpdate}
+          style={{ width: '100%', maxHeight: '70vh', borderRadius: '8px', backgroundColor: '#000' }}
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
+          <div style={{ color: '#fff', fontSize: '14px', flex: 1 }}>
+            {fragment && !full
+              ? `Фрагмент ${fmtTime(fragment.start_time)} — ${fmtTime(fragment.end_time)}`
+              : media.file_name}
+          </div>
+          {fragment && (
+            <button onClick={() => setFull(f => !f)} style={{
+              padding: '6px 14px', background: '#007bff', color: '#fff', border: 'none',
+              borderRadius: '4px', cursor: 'pointer'
+            }}>
+              {full ? 'Вернуться к фрагменту' : 'Смотреть целиком'}
+            </button>
+          )}
+          <button onClick={onClose} style={{
+            padding: '6px 14px', background: '#fff', color: '#333', border: 'none',
+            borderRadius: '4px', cursor: 'pointer'
+          }}>
+            Закрыть ✕
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Карточка в ленте: название, крупная главная картинка (медиа №1),
+// мелкие доп-медиа (№2+), кнопка «Раскрыть описание»
+function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
+  const sorted = [...(card.media || [])].sort(
+    (a, b) => (a.display_order ?? 1e9) - (b.display_order ?? 1e9)
+  );
+  const [main, ...rest] = sorted;
+
+  const mainPreview = main ? mediaPreviewUrl(main, card.fragments) : null;
+  const mainIsDoc = main && main.file_type === 'document';
+
+  // Блок с описанием — общий для обеих раскладок
+  const descriptionBlock = card.description && (
+    <>
+      <button onClick={onToggleExpand} style={{
+        padding: '4px 10px', background: '#e3f2fd', color: '#007bff',
+        border: '1px solid #90caf9', borderRadius: '4px', cursor: 'pointer', fontSize: '12px'
+      }}>
+        {expanded ? '− Свернуть описание' : '+ Раскрыть описание'}
+      </button>
+      {expanded && (
+        <div style={{
+          marginTop: '10px', padding: '10px', backgroundColor: '#f8f9fa',
+          borderRadius: '6px', fontSize: '14px', lineHeight: 1.5, whiteSpace: 'pre-wrap'
+        }}>
+          {card.description}
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <div style={{
+      backgroundColor: '#fff', borderRadius: '10px', border: '1px solid #e9ecef',
+      padding: '15px', marginBottom: '15px', boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
+    }}>
+      <h3 style={{ margin: '0 0 10px', fontSize: '17px' }}>{card.title}</h3>
+
+      {main && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'flex-start' }}>
+          {/* Левая колонка: главная картинка. На узких экранах переносится вниз сама (flexWrap) */}
+          <div
+            onClick={() => onOpenMedia(main, card)}
+            style={{ cursor: 'pointer', flex: '1 1 320px', minWidth: '280px', maxWidth: '560px' }}
+          >
+            {mainPreview ? (
+              <img
+                src={mainPreview}
+                alt={main.file_name}
+                style={{ width: '100%', maxHeight: '420px', objectFit: 'cover', borderRadius: '8px', display: 'block' }}
+              />
+            ) : mainIsDoc ? (
+              <div style={{
+                height: '200px', borderRadius: '8px', border: '1px solid #dee2e6', backgroundColor: '#f8f9fa',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '48px'
+              }}>
+                📄
+              </div>
+            ) : (
+              <div style={{
+                height: '260px', borderRadius: '8px', border: '1px solid #dee2e6', backgroundColor: '#212529',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '56px'
+              }}>
+                🎬
+              </div>
+            )}
+          </div>
+
+          {/* Правая колонка: доп-медиа + кнопка описания */}
+          <div style={{ flex: '1 1 220px', minWidth: '200px', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {rest.length > 0 && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {rest.map(m => {
+                  const preview = mediaPreviewUrl(m, card.fragments);
+                  return (
+                    <div
+                      key={m.id}
+                      onClick={() => onOpenMedia(m, card)}
+                      style={{ cursor: 'pointer', width: '150px', height: '100px', borderRadius: '6px', overflow: 'hidden', border: '1px solid #dee2e6' }}
+                    >
+                      {preview ? (
+                        <img src={preview} alt={m.file_name}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                      ) : (
+                        <div style={{
+                          width: '100%', height: '100%', backgroundColor: '#f1f3f5',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '28px'
+                        }}>
+                          {placeholderIcon(m)}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {descriptionBlock}
+          </div>
+        </div>
+      )}
+
+      {/* Карточка без медиа — вертикальная раскладка */}
+      {!main && descriptionBlock}
+    </div>
+  );
+}
+
+
+export default function SeminarsViewPage({ mode = 'app' }) {
+  const navigate = useNavigate();
+  const { id } = useParams(); // id семинара для публичного режима
+
+  const [seminars, setSeminars] = useState(null);      // список (mode="app")
+  const [feed, setFeed] = useState(null);              // скелет семинара
+  const [loadError, setLoadError] = useState(false);   // семинар не найден / ошибка загрузки
+
+  const [activeSectionId, setActiveSectionId] = useState(null);
+  const [expandedCards, setExpandedCards] = useState({});
+  const [viewingMedia, setViewingMedia] = useState(null); // { media, fragment }
+  const scrollRef = useRef(null);
+  const sectionRefs = useRef({});
+  const isProgrammaticScroll = useRef(false);
+
+  // загрузка списка или фида в зависимости от режима
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        if (mode === 'public') {
+          if (!id) return;
+          const res = await fetch(`${API_URL}/api/video/public/seminars/${id}/feed`);
+          const data = await res.json();
+          if (!cancelled) {
+            if (data.success) setFeed(data.data);
+            else setLoadError(true); // 404 на кривой/непубличный id
+          }
+        } else if (id) {
+          const res = await fetch(`${API_URL}/api/video/seminars/${id}/feed`, { credentials: 'include' });
+          const data = await res.json();
+          if (!cancelled) {
+            if (data.success) setFeed(data.data);
+            else setLoadError(true);
+          }
+        } else {
+          const res = await fetch(`${API_URL}/api/video/seminars/view`, { credentials: 'include' });
+          const data = await res.json();
+          if (!cancelled && data.success) setSeminars(data.data);
+        }
+      } catch (e) {
+        console.error('[SeminarsView] load error:', e);
+        if (!cancelled) setLoadError(true);
+      }
+    };
+
+    load();
+    return () => { cancelled = true; };
+  }, [mode, id]);
+
+  // активный раздел — по позиции скролла (последняя секция, чей заголовок выше середины)
+  const handleScroll = useCallback(() => {
+    if (isProgrammaticScroll.current || !feed) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const midline = container.getBoundingClientRect().top + 150;
+    let current = null;
+    for (const sec of feed.sections) {
+      const el = sectionRefs.current[sec.id];
+      if (el && el.getBoundingClientRect().top <= midline) current = sec.id;
+    }
+    setActiveSectionId(current);
+  }, [feed]);
+
+  // переход к разделу по кнопке липкой панели
+  const goToSection = (sectionId) => {
+    const el = sectionRefs.current[sectionId];
+    if (!el) return;
+    isProgrammaticScroll.current = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setActiveSectionId(sectionId);
+    setTimeout(() => { isProgrammaticScroll.current = false; }, 700);
+  };
+
+  const handleBack = () => {
+    setFeed(null);
+    if (mode === 'app') navigate('/seminars');
+  };
+
+  // клик по медиа: видео — плеер фрагментов, картинки/документы — MediaViewer
+  const handleOpenMedia = (media, card) => {
+    if (media.file_type === 'video') {
+      const fragment = (card.fragments || [])
+        .filter(f => f.media_file_id === media.id && f.start_time != null)
+        .sort((a, b) => (a.start_time || 0) - (b.start_time || 0))[0];
+      setViewingMedia({ media, fragment: fragment || null });
+    } else {
+      setViewingMedia({ media, fragment: null });
+    }
+  };
+
+  // ===== Список семинаров (только mode="app") =====
+  if (mode === 'app' && !feed) {
+    return (
+      <div style={{ padding: '20px' }}>
+        <h2>Семинары</h2>
+        {!seminars ? (
+          <div>Загрузка...</div>
+        ) : seminars.length === 0 ? (
+          <div style={{ color: '#666' }}>Семинаров пока нет.</div>
+        ) : (
+          seminars.map(s => (
+            <div key={s.id}
+              onClick={() => navigate(`/seminars/${s.id}`)}
+              style={{
+                backgroundColor: '#fff', border: '1px solid #e9ecef', borderRadius: '10px',
+                padding: '15px', marginBottom: '12px', cursor: 'pointer',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
+              }}
+              onMouseEnter={e => e.currentTarget.style.borderColor = '#90caf9'}
+              onMouseLeave={e => e.currentTarget.style.borderColor = '#e9ecef'}
+            >
+              <h3 style={{ margin: '0 0 6px', color: '#007bff' }}>{s.title}</h3>
+              {s.description && (
+                <div style={{ color: '#495057', fontSize: '14px', marginBottom: '8px' }}>{s.description}</div>
+              )}
+              <div style={{ fontSize: '12px', color: '#6c757d' }}>
+                 разделов : {s.section_count}·  карточек : {s.card_count}·  медиа : {s.media_count}·{' '}
+                {new Date(s.created_at).toLocaleDateString('ru-RU')}
+              </div>
+
+            </div>
+          ))
+        )}
+        {viewingMedia && viewingMedia.fragment === null && viewingMedia.media.file_type !== 'video' && (
+          <MediaViewer media={viewingMedia.media} onClose={() => setViewingMedia(null)} />
+        )}
+        {viewingMedia && viewingMedia.media.file_type === 'video' && (
+          <FragmentPlayer
+            media={viewingMedia.media}
+            fragment={viewingMedia.fragment}
+            onClose={() => setViewingMedia(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+    // ===== Просмотр семинара (оба режима) =====
+  if (loadError) {
+    // НеFOUND: кривая ссылка, снятая публикация или ошибка сети — честный экран вместо «Загрузка...»
+    return (
+      <div style={{ padding: '50px', textAlign: 'center' }}>
+        <div style={{ fontSize: '42px', marginBottom: '15px' }}>🤷‍♂️</div>
+        <h2 style={{ marginBottom: '10px' }}>Семинар не найден</h2>
+        <div style={{ color: '#6c757d', marginBottom: '20px' }}>
+          Ссылка устарела или повреждена. Проверьте, не потерялись ли символы в адресе.
+        </div>
+        {mode === 'app' && (
+          <button
+            onClick={() => navigate('/seminars')}
+            style={{ padding: '8px 16px', background: '#007bff', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+          >
+            К списку семинаров
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (!feed) return <div style={{ padding: '50px', textAlign: 'center' }}>Загрузка...</div>;
+
+
+  const seminar = feed.seminar;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {/* Липкая панель навигации */}
+      <div style={{
+        position: 'sticky', top: 0, zIndex: 100, backgroundColor: '#fff',
+        borderBottom: '1px solid #dee2e6', padding: '10px 15px', flexShrink: 0
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
+          <button onClick={handleBack} style={{
+            background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#495057',
+            padding: '0 5px'
+          }} title="Вернуться к списку семинаров">
+            ✕
+          </button>
+          <div style={{ fontWeight: 'bold', fontSize: '16px', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {seminar.title}
+            {activeSectionId && (
+              <span style={{ fontWeight: 'normal', color: '#6c757d', marginLeft: '8px', fontSize: '13px' }}>
+                — {feed.sections.find(s => s.id === activeSectionId)?.title}
+              </span>
+            )}
+          </div>
+        </div>
+        {feed.sections.length > 0 && (
+          <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
+            {feed.sections.map((sec, i) => (
+              <button key={sec.id} onClick={() => goToSection(sec.id)} style={{
+                padding: '4px 10px', fontSize: '12px', whiteSpace: 'nowrap', cursor: 'pointer',
+                borderRadius: '14px',
+                background: sec.id === activeSectionId ? '#007bff' : '#e9ecef',
+                color: sec.id === activeSectionId ? '#fff' : '#495057',
+                border: 'none'
+              }}>
+                {i + 1}. {sec.title}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Скроллируемая лента карточек */}
+      <div ref={scrollRef} onScroll={handleScroll}
+        style={{ flex: 1, overflowY: 'auto', padding: '15px', backgroundColor: '#f8f9fa' }}>
+        {seminar.description && (
+          <div style={{ color: '#495057', fontSize: '14px', marginBottom: '15px' }}>{seminar.description}</div>
+        )}
+        {feed.sections.length === 0 && (
+          <div style={{ color: '#666' }}>В семинаре пока нет разделов.</div>
+        )}
+        {feed.sections.map((sec, i) => (
+          <div key={sec.id} ref={el => (sectionRefs.current[sec.id] = el)} style={{ scrollMarginTop: '110px' }}>
+            <h2 style={{ fontSize: '18px', margin: '10px 0 10px', color: '#212529' }}>
+              {i + 1}. {sec.title}
+            </h2>
+            {sec.description && (
+              <div style={{ color: '#6c757d', fontSize: '13px', marginBottom: '10px' }}>{sec.description}</div>
+            )}
+            {sec.cards.length === 0 && (
+              <div style={{ color: '#999', fontSize: '13px', marginBottom: '10px' }}>Карточек пока нет.</div>
+            )}
+            {sec.cards.map(card => (
+              <FeedCard
+                key={card.id}
+                card={card}
+                expanded={!!expandedCards[card.id]}
+                onToggleExpand={() => setExpandedCards(p => ({ ...p, [card.id]: !p[card.id] }))}
+                onOpenMedia={handleOpenMedia}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+
+      {/* Оверлеи */}
+      {viewingMedia && viewingMedia.media.file_type === 'video' && (
+        <FragmentPlayer
+          media={viewingMedia.media}
+          fragment={viewingMedia.fragment}
+          onClose={() => setViewingMedia(null)}
+        />
+      )}
+      {viewingMedia && viewingMedia.media.file_type !== 'video' && (
+        <MediaViewer media={viewingMedia.media} onClose={() => setViewingMedia(null)} />
+      )}
+    </div>
+  );
+}

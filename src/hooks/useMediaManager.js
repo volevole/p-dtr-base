@@ -10,7 +10,7 @@ import API_URL, { config } from '../config/api'
  * @returns {Object} - Объект с состоянием и методами для работы с медиа
  */
 export const useMediaManager = (entityType, entityId, options = {}) => {
-  const { readonly = false } = options;
+  const { readonly = false, onMediaChanged = () => {} } = options;
   const [media, setMedia] = useState([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -91,6 +91,7 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
       
       const response = await fetch(`${API_URL}/api/media/upload`, {
         method: 'POST',
+        credentials: 'include',
         body: formData
       });
       
@@ -125,6 +126,8 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
       };
       
       setMedia(prev => [...prev, uploadedMedia]);
+      // сигнал странице: состав медиа изменился — соседние панели перечитают данные
+      onMediaChanged?.();
       addDebugMessage(`✅ Файл загружен: ${result.fileName}`);
       
       // Автоматическое создание превью для видео/PDF/документов
@@ -145,6 +148,7 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
               headers: {
                 'Content-Type': 'application/json',
               },
+              credentials: 'include',
               body: JSON.stringify({
                 mediaIds: [uploadedMedia.id],
                 entityType: entityType,
@@ -192,12 +196,13 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
         headers: {
           'Content-Type': 'application/json',
         },
+        credentials: 'include', // как в GET-запросах — иначе на проде получим 401
         body: JSON.stringify({
           entityType: entityType,
           entityId: entityId
         })
       });
-      
+
       if (!response.ok) {
         const errorText = await response.text();
         throw new Error(`API error: ${response.status} ${errorText}`);
@@ -211,6 +216,8 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
       
       setMedia(prev => prev.filter(item => item.id !== mediaId));
       addDebugMessage(`✅ Медиафайл удален: ${mediaId}`);
+      // сигнал странице: состав медиа изменился — панель фрагментов перечитает данные
+      onMediaChanged?.();
       
     } catch (err) {
       const errorMsg = `❌ Ошибка удаления: ${err.message}`;
@@ -228,6 +235,7 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
       
       const response = await fetch(`${API_URL}/api/media/reorder`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -281,6 +289,7 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
         headers: {
           'Content-Type': 'application/json',
         },
+        credentials: 'include',
         body: JSON.stringify(updateData),
       });
       
@@ -391,6 +400,7 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
 		  headers: {
 			'Content-Type': 'application/json',
 		  },
+      credentials: 'include',
 		  body: JSON.stringify({
 			mediaIds,
 			entityType,
@@ -507,6 +517,7 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
         headers: {
           'Content-Type': 'application/json',
         },
+        credentials: 'include',
         body: JSON.stringify(refreshData),
       });
       
@@ -605,6 +616,7 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
         headers: {
           'Content-Type': 'application/json',
         },
+        credentials: 'include',
         body: JSON.stringify({
           mediaFileId,
           entityType: entityType,
@@ -626,6 +638,8 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
       // Добавляем связанный файл в локальное состояние
       setMedia(prev => [...prev, result.media]);
       addDebugMessage(`✅ Медиафайл связан: ${result.media.file_name}`);
+      // сигнал странице: состав медиа изменился — панель фрагментов перечитает данные
+      onMediaChanged?.();
       
       return result;
       

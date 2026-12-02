@@ -29,7 +29,8 @@ function MediaManager({
   className = '',
   style = {},
   readonly = false,
-  viewMode = 'inline'  // новый пропс: 'modal' или 'inline'  после успешной отладки везде используем 'inline'
+  viewMode = 'inline',  // новый пропс: 'modal' или 'inline'  после успешной отладки везде используем 'inline'
+  onMediaChanged
 }) {
   // Используем хук для управления медиа
   const {
@@ -54,20 +55,21 @@ function MediaManager({
     getThumbnailUrl,    
     getFileIcon,        
     clearDebugMessages
-  } = useMediaManager(entityType, entityId);
+    } = useMediaManager(entityType, entityId, { readonly, onMediaChanged });
 
-  // Добавляем замер времени загрузки
-    useEffect(() => {
-      let startTime = 0;
-      
-      if (loading) {
-        startTime = performance.now();
-        //console.log(`[MediaManager] ⏱️ Начало загрузки для ${entityType}/${entityId}`);
-      } else if (!loading && media.length > 0) {
-        const duration = performance.now() - startTime;
-        console.log(`[function  MediaManager] ⏱️ Загрузка завершена за ${duration.toFixed(0)} мс, загружено ${media.length} файлов`);
-      }
-    }, [loading, media, entityType, entityId]);
+
+      // Реф для замера длительности загрузки (useState сюда нельзя — ререндер не нужен)
+  const loadStartTimeRef = useRef(0);
+
+  useEffect(() => {
+    if (loading) {
+      loadStartTimeRef.current = performance.now();
+    } else if (!loading && media.length > 0) {
+      const duration = performance.now() - loadStartTimeRef.current;
+      console.log(`[function  MediaManager] ⏱️ Загрузка завершена за ${duration.toFixed(0)} мс, загружено ${media.length} файлов`);
+    }
+  }, [loading, media, entityType, entityId]);
+
 
   // Состояние компонента
   const [viewingMedia, setViewingMedia] = useState(null);
@@ -238,6 +240,84 @@ function MediaManager({
       return () => clearTimeout(timer);
     }
   }, [searchTerm, selectedFileType, showAddMediaModal]);
+
+
+// --- Состояние для импорта с Я.Диска ---
+const [showImportModal, setShowImportModal] = useState(false);
+const [importFiles, setImportFiles] = useState([]);
+const [importHint, setImportHint] = useState('');
+const [loadingImport, setLoadingImport] = useState(false);
+const [selectedImportPath, setSelectedImportPath] = useState(null);
+const [importDescription, setImportDescription] = useState('');
+const [importing, setImporting] = useState(false);
+
+const loadImportFiles = async () => {
+  try {
+    setLoadingImport(true);
+    //const res = await fetch(`${API_URL}/api/yandex/import/list`, { credentials: 'include' });
+    const res = await fetch(`${API_URL}/api/yandex/import/list?folder=${entityType}-app`, { credentials: 'include' });
+
+    const result = await res.json();
+    if (!result.success) throw new Error(result.error);
+    setImportFiles(result.files || []);
+    setImportHint(result.hint || '');
+  } catch (err) {
+    alert('Ошибка списка файлов: ' + err.message);
+    setImportFiles([]);
+  } finally {
+    setLoadingImport(false);
+  }
+};
+
+const handleImportCreate = async () => {
+  if (!selectedImportPath) return;
+  setImporting(true);
+  try {
+    const res = await fetch(`${API_URL}/api/yandex/import/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        path: selectedImportPath,
+        entityType,
+        entityId,
+        description: importDescription,
+        moveToFolder: true
+      })
+    });
+    const result = await res.json();
+    if (!result.success) throw new Error(result.error);
+
+    const created = result.media;
+
+    // Та же отложенная генерация превью, что после обычной загрузки
+    if (['video', 'document'].includes(created.file_type)) {
+      setTimeout(async () => {
+        try {
+          await fetch(`${API_URL}/api/update-media-previews`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ mediaIds: [created.id], entityType, entityId })
+          });
+          await fetchMedia();
+        } catch (e) { console.warn('Auto-preview failed:', e); }
+      }, 3000);
+    }
+
+    setShowImportModal(false);
+    setSelectedImportPath(null);
+    setImportDescription('');
+    await fetchMedia();
+    onMediaChanged?.(); // сообщаем странице, что список медиа изменился — панели-соседи перезагрузятся
+  } catch (err) {
+    alert('Ошибка создания медиа: ' + err.message);
+  } finally {
+    setImporting(false);
+  }
+};
+
+
 
   // ============ ФУНКЦИЯ РЕНДЕРИНГА МЕДИА ============
 
@@ -705,11 +785,56 @@ const renderMediaContent = () => {
                 marginTop: '8px',
                 textAlign: 'center'
               }}>
-                Выберите файл с компьютера
+                Выберите файл с устройства, он будет загружен на Я-Диск, и по нему будет создан медиа-файл и привязан к карточке
               </div>
             </div>
 
-            {/* Кнопка 2: Добавить медиа */}
+            {/* Кнопка 2: Создать медиа из файла на Я.Диске */}
+            <div>
+              <button
+                onClick={() => { setShowImportModal(true); loadImportFiles(); }}
+                disabled={readonly || importing}
+                title="Создать медиа из предварительно загруженного на Я.Диск файла"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '10px',
+                  padding: '14px 20px',
+                  backgroundColor: importing || readonly ? '#ccc' : '#17a2b8',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '8px',
+                  cursor: importing || readonly ? 'not-allowed' : 'pointer',
+                  fontWeight: 'bold',
+                  fontSize: '16px',
+                  width: '100%',
+                  boxShadow: '0 3px 10px rgba(23, 162, 184, 0.3)',
+                  transition: 'all 0.2s ease',
+                  minHeight: '50px'
+                }}
+                onMouseEnter={(e) => {
+                  if (!importing && !readonly) e.target.style.backgroundColor = '#117a8b';
+                }}
+                onMouseLeave={(e) => {
+                  e.target.style.backgroundColor = importing || readonly ? '#ccc' : '#17a2b8';
+                }}
+              >
+                <span>📥</span>
+                <span>Создать медиа</span>
+              </button>
+              <div style={{
+                fontSize: '13px',
+                color: '#666',
+                marginTop: '8px',
+                textAlign: 'center'
+              }}>
+                Файл уже загружен на Я.Диск нативно, нужно из него создать медиа-файл и привязать к карточке
+              </div>
+            </div>
+
+
+            {/* Кнопка 3: Добавить медиа */}
             <div>
               <button
                 onClick={handleAddMediaClick}
@@ -747,7 +872,7 @@ const renderMediaContent = () => {
                 marginTop: '8px',
                 textAlign: 'center'
               }}>
-                Добавить существующий файл
+                Добавить существующий файл-медиа, загруженный и привязанный к другой карточке
               </div>
             </div>
           </div>
@@ -1194,7 +1319,77 @@ const renderMediaContent = () => {
           </div>
         </div>
       )}
-      
+
+      {/* Модальное окно импорт медиа с Я-Диска */}
+      {showImportModal && (
+      <div style={{
+        position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+        backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1000,
+        display: 'flex', alignItems: 'center', justifyContent: 'center'
+      }}>
+        <div style={{ backgroundColor: 'white', borderRadius: '8px', padding: '20px', maxWidth: '600px', width: '90%', maxHeight: '80vh', overflowY: 'auto' }}>
+          <h3>Файлы в папке «{entityType}-app» на Я.Диске</h3>
+          <p style={{ color: '#666', fontSize: '13px' }}>            
+            «Загрузите большой файл через приложение Я.Диска в папку <b>{entityType}-app</b>, затем выберите его здесь.
+            Файл будет опубликован, внесён в базу и привязан к сущности, затем (если окажется нужным) перемещён в рабочую папку.
+          </p>
+
+          {importHint && <div style={{ color: '#856404', backgroundColor: '#fff3cd', padding: '10px', borderRadius: '4px', marginBottom: '10px' }}>{importHint}</div>}
+          {loadingImport ? (
+            <div>Загрузка списка...</div>
+          ) : importFiles.length === 0 ? (
+            <div style={{ color: '#666' }}>Папка пуста.</div>
+          ) : (
+            importFiles.map(f => (
+              <div key={f.path}
+                style={{
+                  padding: '8px', borderBottom: '1px solid #eee',
+                  display: 'flex', alignItems: 'center', gap: '10px',
+                  backgroundColor: selectedImportPath === f.path ? '#e9f7fe' : 'transparent',
+                  cursor: 'pointer'
+                }}
+                onClick={() => setSelectedImportPath(f.path)}
+              >
+                {/* Строка файла в списке импорта: имя, тип/размер и дата изменения (поле modified приходит с Я.Диска) */}
+                <input type="radio" checked={selectedImportPath === f.path} onChange={() => setSelectedImportPath(f.path)} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 'bold', fontSize: '13px' }}>{f.name}</div>
+                  <div style={{ fontSize: '11px', color: '#666' }}>
+                    {f.media_type || f.mime_type || 'файл'} · {formatFileSize(f.size)}
+                    {f.modified && ` · ${new Date(f.modified).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`}
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+
+          <div style={{ marginTop: '10px' }}>
+            <input
+              type="text"
+              placeholder="Описание (необязательно)"
+              value={importDescription}
+              onChange={(e) => setImportDescription(e.target.value)}
+              style={{ width: '100%', padding: '8px' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '15px' }}>
+            <button onClick={() => { setShowImportModal(false); setSelectedImportPath(null); }} style={{ padding: '8px 16px' }}>
+              Отмена
+            </button>
+            <button
+              onClick={handleImportCreate}
+              disabled={!selectedImportPath || importing}
+              style={{ padding: '8px 16px', backgroundColor: importing || !selectedImportPath ? '#6c757d' : '#17a2b8', color: 'white', border: 'none', borderRadius: '4px', cursor: importing || !selectedImportPath ? 'not-allowed' : 'pointer' }}
+            >
+              {importing ? 'Создание...' : 'Создать и привязать'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+
       {/* Модальное окно для добавления существующего медиа */}
       {showAddMediaModal && (
         <div style={{

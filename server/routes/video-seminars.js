@@ -3,29 +3,106 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
+const { execFile } = require('child_process');
 const { connectDB } = require('../db');
-const { downloadVideo, streamVideo, STORAGE_DIR } = require('../services/videoService');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { ensureVideoCached, streamVideo, STORAGE_DIR } = require('../services/videoService');
+
+const THUMBS_DIR = path.join(__dirname, '..', 'storage', 'thumbs');
+if (!fs.existsSync(THUMBS_DIR)) fs.mkdirSync(THUMBS_DIR, { recursive: true });
+
+
+// GET /api/video/thumb/:fragmentId/:time — кадр видео (из кэша или генерация)
+router.get('/thumb/:fragmentId/:time', async (req, res) => {
+  const { fragmentId, time } = req.params;
+  const thumbPath = path.join(THUMBS_DIR, `${fragmentId}_${time}.jpg`);
+
+  if (fs.existsSync(thumbPath)) {
+    return res.sendFile(thumbPath);
+  }
+
+  const client = await connectDB();
+  try {
+    const frag = await client.query(
+      `SELECT f.media_file_id, m.public_url
+       FROM videoseminar_video_fragments f
+       JOIN media_files m ON m.id = f.media_file_id
+       WHERE f.id = $1`,
+      [fragmentId]
+    );
+    if (frag.rows.length === 0) return res.status(404).json({ success: false, error: 'Фрагмент не найден' });
+
+    const { media_file_id: mediaFileId } = frag.rows[0];
+
+    // !!! ТОЧКА ИНТЕГРАЦИИ: подставьте реальную функцию из videoService.js,
+    // которая гарантирует наличие видео в кэше (скачивает с Я.Диска при отсутствии)
+    // и возвращает локальный путь:
+    const videoPath = await ensureVideoCached(frag.rows[0].media_file_id); 
+
+    execFile('ffmpeg', [
+      '-ss', String(time),
+      '-i', videoPath,
+      '-frames:v', '1',
+      '-q:v', '2',
+      thumbPath
+    ], { timeout: 60000 }, (error) => {
+      if (error) {
+        console.error('[ERROR] thumb generation:', error.message);
+        return res.status(500).json({ success: false, error: 'Не удалось извлечь кадр' });
+      }
+      res.sendFile(thumbPath);
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// GET /api/video/poster/:mediaFileId/:time — кадр видео без привязки к фрагменту (постер для витрины).
+// Из кэша или ленивая генерация ffmpeg; файл кэша: poster_<mediaId>_<time>.jpg
+router.get('/poster/:mediaFileId/:time', async (req, res) => {
+  const { mediaFileId, time } = req.params;
+  const t = /^\d+(\.\d+)?$/.test(time) ? time : '0';
+  const posterPath = path.join(THUMBS_DIR, `poster_${mediaFileId}_${t}.jpg`);
+
+  if (fs.existsSync(posterPath)) {
+    return res.sendFile(posterPath);
+  }
+
+  const client = await connectDB();
+  try {
+    const m = await client.query('SELECT id FROM media_files WHERE id = $1', [mediaFileId]);
+    if (m.rows.length === 0) return res.status(404).json({ success: false, error: 'Файл не найден' });
+
+    const videoPath = await ensureVideoCached(mediaFileId);
+
+    execFile('ffmpeg', [
+      '-ss', t,
+      '-i', videoPath,
+      '-frames:v', '1',
+      '-q:v', '2',
+      posterPath
+    ], { timeout: 60000 }, (error) => {
+      if (error) {
+        console.error('[ERROR] poster generation:', error.message);
+        return res.status(500).json({ success: false, error: 'Не удалось извлечь кадр' });
+      }
+      res.sendFile(posterPath);
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 
 // ==================== СТРИМИНГ ВИДЕО ====================
-router.get('/stream/:mediaId', async (req, res) => {
-  const { mediaId } = req.params;
-  const client = await connectDB();
-
+router.get('/stream/:mediaFileId', async (req, res) => {
   try {
-    const result = await client.query('SELECT yadisk_url, local_filename FROM videoseminar_media WHERE id = $1', [mediaId]);
-    if (result.rowCount === 0) return res.status(404).json({ error: 'Видео не найдено' });
-
-    let fileName = result.rows[0].local_filename;
-
-    if (!fileName || !fs.existsSync(path.join(STORAGE_DIR, fileName))) {
-      fileName = await downloadVideo(mediaId, result.rows[0].yadisk_url);
-    }
-
-    streamVideo(req, res, path.join(STORAGE_DIR, fileName));
+    const videoPath = await ensureVideoCached(req.params.mediaFileId);
+    streamVideo(req, res, videoPath);
   } catch (error) {
     console.error('[ERROR] GET /api/video/stream:', error.message);
-    res.status(500).json({ error: 'Ошибка загрузки видео' });
+    console.error('[ERROR] GET /api/video/stream:', error.stack);
+    res.status(500).json({ success: false, error: 'Ошибка загрузки видео' });
   }
 });
 
@@ -71,20 +148,155 @@ router.delete('/seminars/:id', requireAuth, async (req, res) => {
 });
 
 
-// PUT /api/video/seminars/:id — обновить семинар
+// PUT /api/video/seminars/:id — обновить семинар.
+// COALESCE: обновляются только переданные поля — правка названия не стирает описание и наоборот
 router.put('/seminars/:id', requireAuth, async (req, res) => {
-  const { title, description } = req.body;
+  const { title, description, is_public } = req.body;
   const client = await connectDB();
   try {
     const result = await client.query(
-      'UPDATE videoseminar_seminars SET title = $1, description = $2 WHERE id = $3 RETURNING *',
-      [title, description || '', req.params.id]
+      `UPDATE videoseminar_seminars
+       SET title = COALESCE($1, title),
+           description = COALESCE($2, description),
+           is_public = COALESCE($3, is_public)
+       WHERE id = $4 RETURNING *`,
+      [title ?? null, description ?? null, is_public ?? null, req.params.id]
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+
+// ======== ФРАГМЕНТЫ ВИДЕО В КАРТОЧКАХ СЕМИНАРА ========
+
+// GET /api/video/cards/:cardId/fragments — фрагменты карточки
+router.get('/cards/:cardId/fragments', requireAuth, async (req, res) => {
+  const client = await connectDB();
+  try {
+    const result = await client.query(
+      'SELECT * FROM videoseminar_video_fragments WHERE card_id = $1',
+      [req.params.cardId]
+    );
+    res.json({ success: true, data: result.rows });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/video/cards/:cardId/fragments — создать новый фрагмент видео карточки
+// (обновление существующих — через PUT /api/video/fragments/:id)
+router.post('/cards/:cardId/fragments', requireAuth, async (req, res) => {
+  const client = await connectDB();
+  const { mediaFileId, start_time, end_time, thumbnail_time } = req.body;
+  if (!mediaFileId) {
+    return res.status(400).json({ success: false, error: 'mediaFileId is required' });
+  }
+  try {
+    const result = await client.query(
+      `INSERT INTO videoseminar_video_fragments (card_id, media_file_id, start_time, end_time, thumbnail_time)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [req.params.cardId, mediaFileId, start_time, end_time, thumbnail_time]
+    );
+    res.json({ success: true, data: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+
+// PUT /api/video/fragments/:id — обновить таймкоды
+router.put('/fragments/:id', requireAuth, async (req, res) => {
+  const client = await connectDB();
+  const { start_time, end_time, thumbnail_time } = req.body;
+  try {
+    // Если thumbnail_time изменился — старый скрин устарел, удаляем (перегенерируется лениво)
+    const prev = await client.query(
+      'SELECT thumbnail_time FROM videoseminar_video_fragments WHERE id = $1',
+      [req.params.id]
+    );
+    if (prev.rows[0] && prev.rows[0].thumbnail_time !== thumbnail_time && prev.rows[0].thumbnail_time != null) {
+      const oldPath = path.join(__dirname, '..', 'storage', 'thumbs', `${req.params.id}_${prev.rows[0].thumbnail_time}.jpg`);
+      if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+    }
+
+    const result = await client.query(
+      `UPDATE videoseminar_video_fragments
+       SET start_time = $1, end_time = $2, thumbnail_time = $3
+       WHERE id = $4 RETURNING *`,
+      [start_time, end_time, thumbnail_time, req.params.id]
+    );
+    if (result.rowCount === 0) return res.status(404).json({ success: false, error: 'Фрагмент не найден' });
+    res.json({ success: true, data: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// GET /api/video/thumb/:fragmentId/:time — кадр видео (из кэша или ленивая генерация ffmpeg)
+router.get('/thumb/:fragmentId/:time', async (req, res) => {
+  const { fragmentId, time } = req.params;
+  const thumbPath = path.join(THUMBS_DIR, `${fragmentId}_${time}.jpg`);
+
+  if (fs.existsSync(thumbPath)) {
+    return res.sendFile(thumbPath);
+  }
+
+  const client = await connectDB();
+  try {
+    const frag = await client.query(
+      `SELECT f.media_file_id
+       FROM videoseminar_video_fragments f
+       WHERE f.id = $1`,
+      [fragmentId]
+    );
+    if (frag.rows.length === 0) return res.status(404).json({ success: false, error: 'Фрагмент не найден' });
+
+    const videoPath = await ensureVideoCached(frag.rows[0].media_file_id);
+
+    execFile('ffmpeg', [
+      '-ss', String(time),
+      '-i', videoPath,
+      '-frames:v', '1',
+      '-q:v', '2',
+      thumbPath
+    ], { timeout: 60000 }, (error) => {
+      if (error) {
+        console.error('[ERROR] thumb generation:', error.message);
+        return res.status(500).json({ success: false, error: 'Не удалось извлечь кадр' });
+      }
+      res.sendFile(thumbPath);
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// DELETE /api/video/fragments/:id — удалить фрагмент (и его сгенерированные скрины)
+router.delete('/fragments/:id', requireAuth, async (req, res) => {
+  const client = await connectDB();
+  try {
+    // чистим файлы скринов этого фрагмента (имена: `${fragmentId}_<time>.jpg`)
+    const prefix = `${req.params.id}_`;
+    try {
+      fs.readdirSync(THUMBS_DIR)
+        .filter(name => name.startsWith(prefix))
+        .forEach(name => fs.unlinkSync(path.join(THUMBS_DIR, name)));
+    } catch (e) { /* скрины не критичны, удаляем что есть */ }
+
+    const result = await client.query(
+      'DELETE FROM videoseminar_video_fragments WHERE id = $1 RETURNING *',
+      [req.params.id]
+    );
+    if (result.rowCount === 0) return res.status(404).json({ success: false, error: 'Фрагмент не найден' });
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 
 // ==================== РАЗДЕЛЫ (CRUD) ====================
 
@@ -130,14 +342,19 @@ router.delete('/sections/:id', requireAuth, async (req, res) => {
   }
 });
 
-// PUT /api/video/sections/:id — обновить раздел
+// PUT /api/video/sections/:id — обновить раздел.
+// COALESCE: обновляются только переданные поля — правка названия не стирает описание и порядок
 router.put('/sections/:id', requireAuth, async (req, res) => {
-  const { title } = req.body;
+  const { title, description, order_index } = req.body;
   const client = await connectDB();
   try {
     const result = await client.query(
-      'UPDATE videoseminar_sections SET title = $1 WHERE id = $2 RETURNING *',
-      [title, req.params.id]
+      `UPDATE videoseminar_sections
+       SET title = COALESCE($1, title),
+           description = COALESCE($2, description),
+           order_index = COALESCE($3, order_index)
+       WHERE id = $4 RETURNING *`,
+      [title ?? null, description ?? null, order_index ?? null, req.params.id]
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
@@ -145,33 +362,48 @@ router.put('/sections/:id', requireAuth, async (req, res) => {
   }
 });
 
+
 // ==================== КАРТОЧКИ (CRUD) ====================
 
 // GET /api/video/sections/:sectionId/cards — карточки раздела (с медиа)
 router.get('/sections/:sectionId/cards', async (req, res) => {
   const client = await connectDB();
   try {
-    // Получаем карточки
+    // Карточки раздела + счётчик видеофрагментов одной таблицей (без N+1 запросов)
     const cardsRes = await client.query(
-      'SELECT * FROM videoseminar_cards WHERE section_id = $1 ORDER BY order_index ASC, created_at ASC',
+      `SELECT c.*, COALESCE(f.cnt, 0) AS fragment_count
+       FROM videoseminar_cards c
+       LEFT JOIN (
+         SELECT card_id, COUNT(*) AS cnt
+         FROM videoseminar_video_fragments
+         GROUP BY card_id
+       ) f ON f.card_id = c.id
+       WHERE c.section_id = $1
+       ORDER BY c.order_index ASC, c.created_at ASC`,
       [req.params.sectionId]
     );
-    
-    // Для каждой карточки подтягиваем медиа
-    const cards = cardsRes.rows;
-    for (const card of cards) {
-      const mediaRes = await client.query(
-        'SELECT * FROM videoseminar_media WHERE card_id = $1 ORDER BY order_index ASC',
-        [card.id]
-      );
-      card.media = mediaRes.rows;
-    }
 
-    res.json({ success: true, data: cards });
+    res.json({ success: true, data: cardsRes.rows });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+// GET /api/video/cards/:id — одна карточка
+router.get('/cards/:id', requireAuth, async (req, res) => {
+  const client = await connectDB();
+  try {
+    const result = await client.query(
+      'SELECT * FROM videoseminar_cards WHERE id = $1',
+      [req.params.id]
+    );
+    if (result.rowCount === 0) return res.status(404).json({ success: false, error: 'Карточка не найдена' });
+    res.json({ success: true, data: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 
 // POST /api/video/sections/:sectionId/cards — создать карточку
 router.post('/sections/:sectionId/cards', requireAuth, async (req, res) => {
@@ -201,14 +433,19 @@ router.delete('/cards/:id', requireAuth, async (req, res) => {
   }
 });
 
-// PUT /api/video/cards/:id — обновить карточку
+// PUT /api/video/cards/:id — обновить карточку.
+// COALESCE: обновляются только переданные поля — смена порядка не трогает название и описание
 router.put('/cards/:id', requireAuth, async (req, res) => {
-  const { title, description } = req.body;
+  const { title, description, order_index } = req.body;
   const client = await connectDB();
   try {
     const result = await client.query(
-      'UPDATE videoseminar_cards SET title = $1, description = $2 WHERE id = $3 RETURNING *',
-      [title, description || '', req.params.id]
+      `UPDATE videoseminar_cards
+       SET title = COALESCE($1, title),
+           description = COALESCE($2, description),
+           order_index = COALESCE($3, order_index)
+       WHERE id = $4 RETURNING *`,
+      [title ?? null, description ?? null, order_index ?? null, req.params.id]
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
@@ -216,51 +453,211 @@ router.put('/cards/:id', requireAuth, async (req, res) => {
   }
 });
 
-// ==================== МЕДИА (CRUD) ====================
 
-// POST /api/video/cards/:cardId/media — добавить медиа к карточке
-router.post('/cards/:cardId/media', requireAuth, async (req, res) => {
-  const { media_type, yadisk_url, caption, is_main, start_time, end_time } = req.body;
-  if (!yadisk_url || !media_type) return res.status(400).json({ success: false, error: 'URL и тип обязательны' });
+// ==================== ВИТРИНА ДЛЯ ЗРИТЕЛЕЙ ====================
 
+// GET /api/video/seminars/view — список семинаров со статистикой (для вошедших)
+router.get('/seminars/view', requireAuth, async (req, res) => {
   const client = await connectDB();
   try {
-    // Если это главное фото, сбрасываем флаг is_main у остальных
-    if (is_main && media_type === 'image') {
-      await client.query('UPDATE videoseminar_media SET is_main = false WHERE card_id = $1', [req.params.cardId]);
-    }
-
     const result = await client.query(
-      `INSERT INTO videoseminar_media 
-       (card_id, media_type, yadisk_url, caption, is_main, start_time, end_time) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-      [req.params.cardId, media_type, yadisk_url, caption || '', is_main || false, start_time || null, end_time || null]
+      `SELECT s.*,
+        (SELECT COUNT(*) FROM videoseminar_sections sec WHERE sec.seminar_id = s.id) AS section_count,
+        (SELECT COUNT(*) FROM videoseminar_cards c
+          WHERE c.section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = s.id)) AS card_count,
+        (SELECT COUNT(*) FROM entity_media em
+          WHERE em.entity_type = 'videocard' AND em.entity_id IN (
+            SELECT c.id FROM videoseminar_cards c
+            WHERE c.section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = s.id)
+          )) AS media_count
+       FROM videoseminar_seminars s
+       ORDER BY s.created_at DESC`
     );
-    res.json({ success: true, data: result.rows[0] });
+    res.json({ success: true, data: result.rows });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
-// DELETE /api/video/media/:id — удалить медиа
-router.delete('/media/:id', requireAuth, async (req, res) => {
+// GET /api/video/seminars/:id/feed — весь скелет семинара одним ответом:
+// семинар → разделы → карточки → медиа (с display_order) → фрагменты
+router.get('/seminars/:id/feed', requireAuth, async (req, res) => {
+  // Кривой id не сравниваем с UUID — сразу 404, иначе Postgres даёт 500
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
+    return res.status(404).json({ success: false, error: 'Семинар не найден или недоступен' });
+  }
   const client = await connectDB();
   try {
-    // Получаем имя файла, чтобы удалить его с диска (если это видео)
-    const mediaRes = await client.query('SELECT local_filename FROM videoseminar_media WHERE id = $1', [req.params.id]);
-    
-    await client.query('DELETE FROM videoseminar_media WHERE id = $1', [req.params.id]);
-    
-    // Если это было видео и оно скачано, удаляем файл с диска
-    if (mediaRes.rows[0]?.local_filename) {
-      const filePath = path.join(STORAGE_DIR, mediaRes.rows[0].local_filename);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    const seminarRes = await client.query(
+      'SELECT * FROM videoseminar_seminars WHERE id = $1',
+      [req.params.id]
+    );
+
+    if (seminarRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Семинар не найден' });
     }
 
-    res.json({ success: true });
+    const sectionsRes = await client.query(
+      'SELECT * FROM videoseminar_sections WHERE seminar_id = $1 ORDER BY order_index ASC, created_at ASC',
+      [req.params.id]
+    );
+    const sections = sectionsRes.rows;
+
+    const cardIds = [];
+    const cardsBySection = {};
+    if (sections.length > 0) {
+      const cardsRes = await client.query(
+        `SELECT * FROM videoseminar_cards WHERE section_id = ANY($1)
+         ORDER BY order_index ASC, created_at ASC`,
+        [sections.map(s => s.id)]
+      );
+      for (const c of cardsRes.rows) {
+        cardIds.push(c.id);
+        (cardsBySection[c.section_id] = cardsBySection[c.section_id] || []).push(c);
+      }
+    }
+
+    const mediaByCard = {};
+    const fragsByCard = {};
+    if (cardIds.length > 0) {
+      const mediaRes = await client.query(
+        `SELECT m.*, em.entity_id AS card_id, em.display_order
+         FROM entity_media em
+         JOIN media_files m ON m.id = em.media_file_id
+         WHERE em.entity_type = 'videocard' AND em.entity_id = ANY($1)
+         ORDER BY em.display_order NULLS LAST, m.created_at ASC`,
+        [cardIds]
+      );
+      for (const m of mediaRes.rows) {
+        (mediaByCard[m.card_id] = mediaByCard[m.card_id] || []).push(m);
+      }
+      const fragRes = await client.query(
+        'SELECT * FROM videoseminar_video_fragments WHERE card_id = ANY($1)',
+        [cardIds]
+      );
+      for (const f of fragRes.rows) {
+        (fragsByCard[f.card_id] = fragsByCard[f.card_id] || []).push(f);
+      }
+    }
+
+    const data = {
+      seminar: seminarRes.rows[0],
+      sections: sections.map(sec => ({
+        ...sec,
+        cards: (cardsBySection[sec.id] || []).map(c => ({
+          ...c,
+          media: mediaByCard[c.id] || [],
+          fragments: fragsByCard[c.id] || []
+        }))
+      }))
+    };
+    res.json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+// GET /api/video/public/list — публичные семинары (без логина)
+router.get('/public/list', async (req, res) => {
+  const client = await connectDB();
+  try {
+    const result = await client.query(
+      `SELECT s.*,
+        (SELECT COUNT(*) FROM videoseminar_sections sec WHERE sec.seminar_id = s.id) AS section_count,
+        (SELECT COUNT(*) FROM videoseminar_cards c
+          WHERE c.section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = s.id)) AS card_count,
+        (SELECT COUNT(*) FROM entity_media em
+          WHERE em.entity_type = 'videocard' AND em.entity_id IN (
+            SELECT c.id FROM videoseminar_cards c
+            WHERE c.section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = s.id)
+          )) AS media_count
+       FROM videoseminar_seminars s
+       WHERE s.is_public = TRUE
+       ORDER BY s.created_at DESC`
+    );
+    res.json({ success: true, data: result.rows });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// GET /api/video/public/seminars/:id/feed — фид публичного семинара (без логина).
+// Отдаёт только семинары с is_public = TRUE — остальной контент Ларчика недоступен.
+router.get('/public/seminars/:id/feed', async (req, res) => {
+  // Кривой id (обрезанный, изменённый) не сравниваем с UUID — сразу 404, иначе Postgres даёт 500
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
+    return res.status(404).json({ success: false, error: 'Семинар не найден или недоступен' });
+  }
+  const client = await connectDB();
+  try {
+    const seminarRes = await client.query(
+      'SELECT * FROM videoseminar_seminars WHERE id = $1 AND is_public = TRUE',
+      [req.params.id]
+    );
+
+    if (seminarRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Семинар не найден или недоступен' });
+    }
+
+    const sectionsRes = await client.query(
+      'SELECT * FROM videoseminar_sections WHERE seminar_id = $1 ORDER BY order_index ASC, created_at ASC',
+      [req.params.id]
+    );
+    const sections = sectionsRes.rows;
+
+    const cardIds = [];
+    const cardsBySection = {};
+    if (sections.length > 0) {
+      const cardsRes = await client.query(
+        `SELECT * FROM videoseminar_cards WHERE section_id = ANY($1)
+         ORDER BY order_index ASC, created_at ASC`,
+        [sections.map(s => s.id)]
+      );
+      for (const c of cardsRes.rows) {
+        cardIds.push(c.id);
+        (cardsBySection[c.section_id] = cardsBySection[c.section_id] || []).push(c);
+      }
+    }
+
+    const mediaByCard = {};
+    const fragsByCard = {};
+    if (cardIds.length > 0) {
+      const mediaRes = await client.query(
+        `SELECT m.*, em.entity_id AS card_id, em.display_order
+         FROM entity_media em
+         JOIN media_files m ON m.id = em.media_file_id
+         WHERE em.entity_type = 'videocard' AND em.entity_id = ANY($1)
+         ORDER BY em.display_order NULLS LAST, m.created_at ASC`,
+        [cardIds]
+      );
+      for (const m of mediaRes.rows) {
+        (mediaByCard[m.card_id] = mediaByCard[m.card_id] || []).push(m);
+      }
+      const fragRes = await client.query(
+        'SELECT * FROM videoseminar_video_fragments WHERE card_id = ANY($1)',
+        [cardIds]
+      );
+      for (const f of fragRes.rows) {
+        (fragsByCard[f.card_id] = fragsByCard[f.card_id] || []).push(f);
+      }
+    }
+
+    const data = {
+      seminar: seminarRes.rows[0],
+      sections: sections.map(sec => ({
+        ...sec,
+        cards: (cardsBySection[sec.id] || []).map(c => ({
+          ...c,
+          media: mediaByCard[c.id] || [],
+          fragments: fragsByCard[c.id] || []
+        }))
+      }))
+    };
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 
 module.exports = router;

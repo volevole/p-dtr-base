@@ -53,6 +53,8 @@ import TestImage from './TestImage';
 import SettingsProfilePage from './SettingsProfilePage';
 import AdminUsersPage from './AdminUsersPage';
 import AdminSeminarsPage from './AdminSeminarsPage';
+import VideoSeminarCardEditPage from './VideoSeminarCardEditPage';
+import SeminarsViewPage from './SeminarsViewPage';
 import './App.css';
 
 const APPOINTMENT_ROLES = ['admin', 'appointments'];
@@ -269,10 +271,23 @@ function App() {
               <AdminSeminarsPage />
             </RoleRoute>
           } />
-          
+
+                    <Route path="/admin/videoseminarcard/:id" element={
+            <RoleRoute allowedRoles={['admin', 'admin_content']}>
+              <VideoSeminarCardEditPage />
+            </RoleRoute>
+          } />
+
+          <Route path="/seminars" element={<SeminarsViewPage mode="app" />} />
+          <Route path="/seminars/:id" element={<SeminarsViewPage mode="app" />} />
+
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
+
+        {/* Публичная витрина семинара — без сайдбара и без логина */}
+        <Route path="/seminar/public/:id" element={<SeminarsViewPage mode="public" />} />
       </Routes>
+
     </div>
   );
 }

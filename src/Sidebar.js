@@ -7,7 +7,7 @@ import {
   FaBars, FaHeart, FaProjectDiagram, FaChartBar, FaClipboardList,
   FaTools, FaChevronDown, FaChevronRight, FaUsers, FaCog,
   FaUserFriends, FaCalendarAlt, FaServer,
-  FaImages, FaDatabase, FaSignInAlt, FaLightbulb
+  FaImages, FaDatabase, FaSignInAlt, FaLightbulb, FaChalkboardTeacher
 } from 'react-icons/fa';
 import { MENU_LABELS, MENU_LABELS_VISITOR } from './utils/appLogic';
 
@@ -268,11 +268,15 @@ function Sidebar({ isOpen, onToggle }) {
                   <h4 className="sidebar-section-title" style={{ fontSize: '14px', color: '#228b14', marginBottom: '10px' }}>
                     Прочие практики
                 </h4>
-                  <ul style={{ listStyle: 'none', padding: 0 }}>
+                                    <ul style={{ listStyle: 'none', padding: 0 }}>
                     <li style={{ marginBottom: '8px' }}>
                       <Link to="/usefulness" className="sidebar-menu-link" style={getMenuItemStyle('/usefulness')}><FaLightbulb style={{ marginRight: '8px' }} />Полезности</Link>
                     </li>
+                    <li style={{ marginBottom: '8px' }}>
+                      <Link to="/seminars" className="sidebar-menu-link" style={getMenuItemStyle('/seminars')}><FaChalkboardTeacher style={{ marginRight: '8px' }} />Семинары</Link>
+                    </li>
                   </ul>
+
                 </div>
               </div>
             )}

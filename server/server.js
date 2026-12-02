@@ -16,6 +16,7 @@ const appointmentsScheduleRouter = require('./routes/appointments/schedule');
 const { requireAuth, requireRole } = require('./middleware/auth');
 // require('./services/telegramBot'); пока это не нужно, чтобы не тянуть лишние зависимости. Вернёмся к тлг позже
 const videoSeminarsRouter = require('./routes/video-seminars');
+const { ensureVideoCached } = require('./services/videoService');
 
 
 // 2. Инициализация
@@ -41,6 +42,7 @@ let isProcessing = false;
     'tool', 
     'entry', 
     'usefulness',
+    'videocard', //карточка видеоСеминара
     'user' //для фото юзера
   ];
 
@@ -3840,10 +3842,9 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
     const body = req.body || {};
     const { entityType, entityId } = body;
     
-    try {
+        try {
       // 1. Если переданы entityType и entityId — удаляем только связь
       if (entityType && entityId) {
-        // Удаляем конкретную связь
         await client.query(
           'DELETE FROM entity_media WHERE media_file_id = $1 AND entity_type = $2 AND entity_id = $3',
           [id, entityType, entityId]
@@ -3852,35 +3853,40 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
         // 2. Если не переданы — удаляем все связи (для AllMediaPage)
         await client.query('DELETE FROM entity_media WHERE media_file_id = $1', [id]);
       }
-      
+
       // 3. Проверяем, остались ли ещё связи у этого файла
       const checkResult = await client.query(
         'SELECT COUNT(*) FROM entity_media WHERE media_file_id = $1',
         [id]
       );
-      
       const remainingLinks = parseInt(checkResult.rows[0].count);
-      
-      // 4. Если связей больше нет — удаляем файл
+
+      // 5 (перенесён вверх!). Отвязка/удаление видео от карточки — убираем и его фрагменты
+      if (entityType === 'videocard' && entityId) {
+        await client.query(
+          'DELETE FROM videoseminar_video_fragments WHERE card_id = $1 AND media_file_id = $2',
+          [entityId, id]
+        );
+      }
+      // Если файл удаляется целиком — чистим его фрагменты у всех карточек разом
       if (remainingLinks === 0) {
+        await client.query('DELETE FROM videoseminar_video_fragments WHERE media_file_id = $1', [id]);
         await client.query('DELETE FROM media_files WHERE id = $1', [id]);
-        
-        return res.json({ 
-          success: true, 
+
+        return res.json({
+          success: true,
           message: 'Media file and all links deleted successfully',
           fileDeleted: true,
           linksRemaining: 0
         });
       } else {
-        // Если связи остались — файл не удаляем
-        return res.json({ 
-          success: true, 
+        return res.json({
+          success: true,
           message: `Link deleted successfully. File still has ${remainingLinks} other link(s)`,
           fileDeleted: false,
           linksRemaining: remainingLinks
         });
       }
-      
     } catch (error) {
       console.error('[ERROR] DELETE /api/media/:id:', error.message);
       res.status(500).json({ success: false, error: error.message });
@@ -4051,6 +4057,218 @@ app.get('/api/media/files', async (req, res) => {
       });
     }
   });
+
+// ============ СОЗДАНИЕ МЕДИА ИЗ ФАЙЛА, УЖЕ ЛЕЖАЩЕГО НА Я.ДИСКЕ ============
+
+// GET /api/yandex/import/list?folder=import — файлы в папке (import или рабочая папка сущности)
+app.get('/api/yandex/import/list', requireAuth, async (req, res) => {
+  const YANDEX_TOKEN = process.env.YANDEX_TOKEN;
+  if (!YANDEX_TOKEN) return res.status(500).json({ success: false, error: 'YANDEX_TOKEN not configured' });
+
+  // Какую папку читать: по умолчанию import, но можно и рабочую папку сущности
+  const folder = req.query.folder || 'import';
+
+  // Валидация: либо import, либо рабочая папка одной из известных сущностей
+  const isEntityFolder = folder.endsWith('-app') &&
+    SUPPORTED_ENTITIES.includes(folder.replace('-app', ''));
+  if (folder !== 'import' && !isEntityFolder) {
+    return res.status(400).json({ success: false, error: `Недопустимая папка: ${folder}` });
+  }
+
+  const path = `app:/${folder}`;
+
+  try {
+    const response = await fetch(
+      `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(path)}&limit=200&fields=_embedded.items.name,_embedded.items.path,_embedded.items.size,_embedded.items.mime_type,_embedded.items.media_type,_embedded.items.modified`,
+      { headers: { 'Authorization': `OAuth ${YANDEX_TOKEN}` } }
+    );
+
+    // Папки ещё нет — это норм, подсказываем
+    if (response.status === 404) {
+      return res.json({ success: true, files: [], hint: `Папка «${folder}» на Я.Диске пуста или не существует` });
+    }
+    if (!response.ok) {
+      const errText = await response.text();
+      return res.status(response.status).json({ success: false, error: errText });
+    }
+
+    const data = await response.json();
+    const files = (data._embedded?.items || []).map(item => ({
+      name: item.name,
+      path: item.path,
+      size: item.size,
+      mime_type: item.mime_type,
+      media_type: item.media_type,
+      modified: item.modified
+    }));
+
+    res.json({ success: true, files });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+
+// POST /api/yandex/import/create — создать медиа из файла, уже лежащего на Я.Диске, и привязать к сущности
+app.post('/api/yandex/import/create', requireAuth, async (req, res) => {
+  const YANDEX_TOKEN = process.env.YANDEX_TOKEN;
+  if (!YANDEX_TOKEN) return res.status(500).json({ success: false, error: 'YANDEX_TOKEN not configured' });
+
+  const { path: resourcePath, entityType, entityId, description = '', moveToFolder = true } = req.body;
+  if (!resourcePath || !entityType || !entityId) {
+    return res.status(400).json({ success: false, error: 'path, entityType and entityId are required' });
+  }
+  if (!SUPPORTED_ENTITIES.includes(entityType)) {
+    return res.status(400).json({ success: false, error: `Unsupported entity type: ${entityType}` });
+  }
+
+  const headers = { 'Authorization': `OAuth ${YANDEX_TOKEN}` };
+  const client = await connectDB();
+
+  try {
+    // 1. Метаданные файла с Я.Диска
+    const metaRes = await fetch(
+      `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(resourcePath)}`,
+      { headers }
+    );
+    if (!metaRes.ok) return res.status(400).json({ success: false, error: 'Файл не найден на Я.Диске' });
+    const meta = await metaRes.json();
+    const item = meta;
+
+    const fileName = item.name;
+
+    // 2. Если медиа с таким именем уже зарегистрировано в базе — привязываем существующую запись,
+    //    не создавая дубликат (повторный импорт того же файла — безопасная операция)
+    const existing = await client.query(
+      'SELECT * FROM media_files WHERE file_name = $1 ORDER BY created_at DESC LIMIT 1',
+      [fileName]
+    );
+    if (existing.rowCount > 0) {
+      const mediaFile = existing.rows[0];
+
+      // Привязываем к сущности, если ещё не привязано
+      const alreadyLinked = await client.query(
+        'SELECT id FROM entity_media WHERE media_file_id = $1 AND entity_type = $2 AND entity_id = $3',
+        [mediaFile.id, entityType, entityId]
+      );
+      if (alreadyLinked.rowCount === 0) {
+        const orderResult = await client.query(
+          'SELECT COALESCE(MAX(display_order), 0) + 1 AS next_order FROM entity_media WHERE entity_type = $1 AND entity_id = $2',
+          [entityType, entityId]
+        );
+        await client.query(
+          `INSERT INTO entity_media (entity_type, entity_id, media_file_id, relation_type, display_order)
+           VALUES ($1, $2, $3, 'primary', $4)`,
+          [entityType, entityId, mediaFile.id, orderResult.rows[0].next_order]
+        );
+      }
+
+      // Файл уже в целевой папке — move не нужен
+      const alreadyInPlace = resourcePath.includes(`/${entityType}-app/`);
+      if (moveToFolder && !alreadyInPlace) {
+        const targetPath = `app:/${entityType}-app/${fileName}`;
+        try {
+          const moveRes = await fetch(
+            `https://cloud-api.yandex.net/v1/disk/resources/move?from=${encodeURIComponent(resourcePath)}&path=${encodeURIComponent(targetPath)}`,
+            { method: 'POST', headers }
+          );
+          if (!moveRes.ok) console.warn(`[YANDEX IMPORT] Не удалось переместить файл в ${targetPath} — оставлен на месте`);
+        } catch (moveError) {
+          console.warn('[YANDEX IMPORT] Move failed:', moveError.message);
+        }
+      }
+
+      return res.json({ success: true, media: mediaFile, reused: true });
+    }
+
+    // 3. Публикуем файл, если ещё не опубликован (public_url нужен для превью и стриминга)
+    let publicUrl = item.public_url || null;
+    if (!publicUrl) {
+      const pubRes = await fetch(
+        `https://cloud-api.yandex.net/v1/disk/resources/publish?path=${encodeURIComponent(resourcePath)}`,
+        { method: 'PUT', headers }
+      );
+      if (!pubRes.ok) {
+        const errText = await pubRes.text();
+        return res.status(500).json({ success: false, error: `Не удалось опубликовать файл: ${errText}` });
+      }
+      const pubData = await pubRes.json();
+      publicUrl = pubData.href; // ссылка вида https://yadi.sk/...
+    }
+
+    // 3.5. Получаем временную прямую ссылку на скачивание — она пойдёт в file_url
+    // (колонка NOT NULL; дальше эту ссылку периодически обновляет рутина refreshLinks)
+    let fileUrl = null;
+    const dlRes = await fetch(
+      `https://cloud-api.yandex.net/v1/disk/resources/download?path=${encodeURIComponent(resourcePath)}`,
+      { headers }
+    );
+    if (dlRes.ok) {
+      const dlData = await dlRes.json();
+      fileUrl = dlData.href || null;
+    } else {
+      console.warn('[YANDEX IMPORT] Не удалось получить download-ссылку:', await dlRes.text());
+    }
+
+    // 4. Определяем file_type из mime и расширения
+    const mime = item.mime_type || '';
+    const ext = (fileName || '').split('.').pop().toLowerCase();
+    let fileType = 'document';
+    if (mime.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'].includes(ext)) fileType = 'image';
+    else if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(ext)) fileType = 'video';
+    else if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) fileType = 'audio';
+
+    // 5. Создаём запись в media_files (file_url — временная ссылка, public_url — постоянная)
+    const insertRes = await client.query(
+      `INSERT INTO media_files (file_name, file_url, file_type, mime_type, file_size, public_url, description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [fileName, fileUrl, fileType, mime || null, item.size || null, publicUrl, description]
+    );
+    const mediaFile = insertRes.rows[0];
+
+    // 6. Кешируем видео в storage сразу после импорта — не ждём первый просмотр.
+    // Не await: импорт не должен висеть, пока качаются 153 МБ.
+    ensureVideoCached(mediaFile.id)
+      .then(() => console.log(`[VIDEO] 🔥 Предзагрузка завершена: ${mediaFile.id}`))
+      .catch(err => console.warn(`[VIDEO] Предзагрузка не удалась (просмотр скачает сам): ${err.message}`));
+
+    // 7. Привязываем к сущности (та же механика, что в /api/media/link)
+    const orderResult = await client.query(
+      'SELECT COALESCE(MAX(display_order), 0) + 1 AS next_order FROM entity_media WHERE entity_type = $1 AND entity_id = $2',
+      [entityType, entityId]
+    );
+    await client.query(
+      `INSERT INTO entity_media (entity_type, entity_id, media_file_id, relation_type, display_order)
+       VALUES ($1, $2, $3, 'primary', $4)`,
+      [entityType, entityId, mediaFile.id, orderResult.rows[0].next_order]
+    );
+
+    // 8. Перемещаем файл из import в папку сущности.
+    //    Если файл уже в целевой папке — пропускаем. При конфликте имён Я.Диск вернёт 409 —
+    //    файл просто останется на месте, это не ошибка операции.
+    const alreadyInPlace = resourcePath.includes(`/${entityType}-app/`);
+    if (moveToFolder && !alreadyInPlace) {
+      const targetPath = `app:/${entityType}-app/${fileName}`;
+      try {
+        const moveRes = await fetch(
+          `https://cloud-api.yandex.net/v1/disk/resources/move?from=${encodeURIComponent(resourcePath)}&path=${encodeURIComponent(targetPath)}`,
+          { method: 'POST', headers }
+        );
+        if (!moveRes.ok) console.warn(`[YANDEX IMPORT] Не удалось переместить файл в ${targetPath} — оставлен на месте`);
+      } catch (moveError) {
+        console.warn('[YANDEX IMPORT] Move failed:', moveError.message);
+      }
+    }
+
+    res.json({ success: true, media: mediaFile });
+  } catch (error) {
+    console.error('[ERROR] POST /api/yandex/import/create:', error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+
+
 
 
 
@@ -4299,14 +4517,22 @@ app.get('/api/curl-proxy-file', async (req, res) => {
     res.set('Cache-Control', 'public, max-age=3600');
     
     // 5. Отдаем поток напрямую в ответ (без arrayBuffer!)
-    // 👈 Здесь мы используем stream для передачи данных!
+    // 👈 Здесь мы используем stream для передачи данных!    
     if (fileResponse.body.pipe) {
        fileResponse.body.pipe(res);
     } else {
-       // Для новых версий node-fetch (если body - это WebStream)
        const { Readable } = require('stream');
        Readable.fromWeb(fileResponse.body).pipe(res);
     }
+
+    // Клиент ушёл — останавливаем и входящий поток, чтобы не качать Я.Диск в никуда
+    res.on('close', () => {
+      if (fileResponse.body && !fileResponse.body.readableEnded) {
+        if (typeof fileResponse.body.destroy === 'function') {
+          fileResponse.body.destroy();
+        }
+      }
+    });
     
   } catch (error) {
     console.error('[ERROR] /api/curl-proxy-file:', error.message);
