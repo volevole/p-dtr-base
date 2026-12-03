@@ -1333,6 +1333,11 @@ const renderMediaContent = () => {
             «Загрузите большой файл через приложение Я.Диска в папку <b>{entityType}-app</b>, затем выберите его здесь.
             Файл будет опубликован, внесён в базу и привязан к сущности, затем (если окажется нужным) перемещён в рабочую папку.
           </p>
+          <div style={{ fontSize: '11px', color: '#666', marginBottom: '10px', display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
+            <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#fff', border: '1px solid #ccc', marginRight: '4px' }}></span>новый файл</span>
+            <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#f6f6f6', border: '1px solid #ccc', marginRight: '4px' }}></span>в базе, не привязан</span>
+            <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#e9ecef', border: '1px solid #ccc', marginRight: '4px' }}></span>уже привязан</span>
+          </div>
 
           {importHint && <div style={{ color: '#856404', backgroundColor: '#fff3cd', padding: '10px', borderRadius: '4px', marginBottom: '10px' }}>{importHint}</div>}
           {loadingImport ? (
@@ -1340,27 +1345,48 @@ const renderMediaContent = () => {
           ) : importFiles.length === 0 ? (
             <div style={{ color: '#666' }}>Папка пуста.</div>
           ) : (
-            importFiles.map(f => (
-              <div key={f.path}
-                style={{
-                  padding: '8px', borderBottom: '1px solid #eee',
-                  display: 'flex', alignItems: 'center', gap: '10px',
-                  backgroundColor: selectedImportPath === f.path ? '#e9f7fe' : 'transparent',
-                  cursor: 'pointer'
-                }}
-                onClick={() => setSelectedImportPath(f.path)}
-              >
-                {/* Строка файла в списке импорта: имя, тип/размер и дата изменения (поле modified приходит с Я.Диска) */}
-                <input type="radio" checked={selectedImportPath === f.path} onChange={() => setSelectedImportPath(f.path)} />
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 'bold', fontSize: '13px' }}>{f.name}</div>
-                  <div style={{ fontSize: '11px', color: '#666' }}>
-                    {f.media_type || f.mime_type || 'файл'} · {formatFileSize(f.size)}
-                    {f.modified && ` · ${new Date(f.modified).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`}
+            importFiles.map(f => {
+              // Цвет строки по статусу файла: белый — новенький, светло-серый — уже в базе,
+              // тусклый — привязан к сущностям. Выбор не блокируем.
+              const bg =
+                f.status === 'linked' ? '#e9ecef' :
+                f.status === 'imported' ? '#f6f6f6' : 'transparent';
+              const nameColor = f.status === 'linked' ? '#868e96' : '#212529';
+              return (
+                <div key={f.path}
+                  style={{
+                    padding: '8px', borderBottom: '1px solid #eee',
+                    display: 'flex', alignItems: 'center', gap: '10px',
+                    backgroundColor: selectedImportPath === f.path ? '#e9f7fe' : bg,
+                    cursor: 'pointer'
+                  }}
+                  onClick={() => setSelectedImportPath(f.path)}
+                >
+                  <input type="radio" checked={selectedImportPath === f.path} onChange={() => setSelectedImportPath(f.path)} />
+                  {/* Превью с Я.Диска: фото и видео — картинка, остальное — иконка файла */}
+                  {f.preview ? (
+                    <img src={f.preview} alt=""
+                      style={{ width: '56px', height: '42px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0, backgroundColor: '#f1f3f5' }} />
+                  ) : (
+                    <div style={{ width: '56px', height: '42px', borderRadius: '4px', flexShrink: 0, backgroundColor: '#f1f3f5', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px' }}>
+                      📄
+                    </div>
+                  )}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 'bold', fontSize: '13px', color: nameColor, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</div>
+                    <div style={{ fontSize: '11px', color: '#666' }}>
+                      {f.media_type || f.mime_type || 'файл'} · {formatFileSize(f.size)}
+                      {f.modified && ` · ${new Date(f.modified).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`}
+                    </div>
                   </div>
+                  {f.status === 'linked' && (
+                    <div style={{ fontSize: '11px', color: '#868e96', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      привязан ×{f.linked_count}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
 
           <div style={{ marginTop: '10px' }}>

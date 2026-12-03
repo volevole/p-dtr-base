@@ -12,7 +12,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.vers
 // один и тот же файл не перекачивается при каждом открытии плеера.
 const blobCache = new Map();
 
-function MediaViewer({ media }) {
+function MediaViewer({ media, onClose }) {
   const [imageError, setImageError] = useState(false);
   const [videoError, setVideoError] = useState(false);
   const [audioError, setAudioError] = useState(false);
@@ -77,6 +77,14 @@ function MediaViewer({ media }) {
   useEffect(() => {
     setIsMobile(/iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
   }, []);
+
+    // Закрытие по Escape — только когда оверлей открыт с кнопкой закрытия (onClose передан)
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   // Упрощённая загрузка файла — всегда через blob для embed, для остальных — прямая ссылка
      useEffect(() => {
@@ -199,7 +207,11 @@ function MediaViewer({ media }) {
   const isVideo = media.file_type === 'video' || media.file_name?.match(/\.(mp4|webm|mov|avi|mkv)$/i);
   const isPdf = media.file_name?.toLowerCase().endsWith('.pdf');
   const isImage = media.file_type === 'image' || media.file_name?.match(/\.(jpg|jpeg|png|gif|webp|svg)$/i);
-  const displayUrl = blobUrl || media.file_url || media.public_url;
+    // Для видео fallback на file_url/public_url запрещён: это подписанные ссылки Я.Диска
+  // с коротким сроком жизни — протухают и дают 403. Видео играет только через стриминг,
+  // пока blobUrl не готов — renderVideo показывает «Загрузка видео…»
+  const displayUrl = blobUrl || (isVideo ? null : (media.file_url || media.public_url));
+
 
   console.log('[MediaViewer] displayUrl:', displayUrl);
 
@@ -227,14 +239,14 @@ function MediaViewer({ media }) {
   }
 
   const handleVideoError = () => {
-    // Blob из кеша оказался мёртвым (например, отозван где-то ранее) —
-    // выкидываем его из кеша и перекачиваем один раз.
-    if (blobUrl && blobUrl.startsWith('blob:') && !retryRef.current) {
+    // Одна повторная попытка при любой ошибке: мёртвый blob перекачиваем из кеша,
+    // стриминговый URL — просто перезапрашиваем (на бэкенде мог не успеть скачаться файл)
+    if (!retryRef.current) {
       retryRef.current = true;
-      blobCache.delete(media.id);
+      if (blobUrl && blobUrl.startsWith('blob:')) blobCache.delete(media.id);
       setBlobUrl(null);
       setReloadKey(k => k + 1);
-      console.warn('[MediaViewer] мёртвый blob из кеша — перекачиваем из storage');
+      console.warn('[MediaViewer] ошибка видео — одна повторная попытка загрузки');
       return;
     }
     setVideoError(true);
@@ -266,21 +278,24 @@ function MediaViewer({ media }) {
 
     return (
       <div>
+        {/* src напрямую на <video>, без <source>: смена src у <source> не перезапускает
+            загрузку — видео могло навсегда остаться на первой (протухшей) ссылке */}
         <video
           key={reloadKey}
+          src={displayUrl}
           controls
           style={{ maxWidth: '100%', maxHeight: '70vh' }}
           onError={handleVideoError}
-        >
-          <source src={displayUrl} />
-        </video>
-        <div style={{ marginTop: '15px', padding: '10px', backgroundColor: '#f8f9fa', borderRadius: '6px', textAlign: 'left' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-            {media.duration_seconds && <div><strong>Длительность:</strong> {formatDuration(media.duration_seconds)}</div>}
-            {media.file_size && <div><strong>Размер:</strong> {formatFileSize(media.file_size)}</div>}
-            {media.width && media.height && <div><strong>Разрешение:</strong> {media.width} × {media.height}</div>}
+        />
+        {/* Под плеером — только описание, без метаданных: они уже есть в нижнем инфо-блоке */}
+        {media.description && (
+          <div style={{
+            marginTop: '10px', padding: '4px 10px', textAlign: 'left',
+            fontSize: '13px', color: 'rgba(255,255,255,0.75)', whiteSpace: 'pre-wrap'
+          }}>
+            {media.description}
           </div>
-        </div>
+        )}
       </div>
     );
   };
@@ -491,6 +506,22 @@ function MediaViewer({ media }) {
       alignItems: 'center',
       backgroundColor: 'black'
     }}>
+      {/* Кнопка закрытия — рисуется только когда onClose передан (витрина семинаров) */}
+      {onClose && (
+        <button
+          onClick={onClose}
+          title="Закрыть (Esc)"
+          style={{
+            position: 'absolute', top: '10px', right: '20px', zIndex: 30,
+            width: '40px', height: '40px', borderRadius: '50%',
+            background: 'rgba(0,0,0,0.5)', color: 'white',
+            border: '1px solid rgba(255,255,255,0.4)',
+            fontSize: '18px', cursor: 'pointer', lineHeight: '1'
+          }}
+        >
+          ✕
+        </button>
+      )}
       <div style={{ 
         flex: 1,
         display: 'flex',
@@ -540,7 +571,10 @@ function MediaViewer({ media }) {
             <div style={{ fontSize: '11px', opacity: 0.9, display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' }}>
               <span>{media.file_name}</span>
               <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <span>{media.file_type === 'image' ? '🖼️ Изображение' : media.file_type === 'video' ? '🎬 Видео' : '📄 Документ'}</span>
+                <span>
+                  {media.file_type === 'image' ? '🖼️ Изображение' : media.file_type === 'video' ? '🎬 Видео' : '📄 Документ'}
+                  {media.created_at && ` от ${new Date(media.created_at).toLocaleDateString('ru-RU')}`}
+                </span>
                 {media.width && media.height && <span>📐 {media.width}×{media.height} px</span>}
                 {media.file_size && <span>💾 {(media.file_size / 1024).toFixed(1)} KB</span>}
                 {media.duration_seconds && <span>⏱️ {Math.floor(media.duration_seconds / 60)}:{String(media.duration_seconds % 60).padStart(2, '0')}</span>}

@@ -12,6 +12,14 @@ const fmtTime = (s) => {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 };
 
+// форматирование размера файла для показа в плеере
+const formatFileSize = (bytes) => {
+  if (!bytes) return '';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+};
+
+
 // Превью медиа для витрины: картинка — превью Я.Диска; документ — заглушка;
 // видео — скрин 1-го фрагмента этого видео в карточке (или заглушка)
 const mediaPreviewUrl = (item, fragments) => {
@@ -51,7 +59,8 @@ const MediaPlaceholder = ({ height, fontSize }) => (
 );
 
 // FragmentPlayer — плеер фрагмента: старт с «Начала», стоп на «Конце»,
-// переключатель «Фрагмент / Целиком» — без перезагрузки видео
+// переключатель «Фрагмент / Целиком» — без перезагрузки видео.
+// Показывает описание медиа и мета-инфу (размер, дата) — вместо имени файла
 function FragmentPlayer({ media, fragment, onClose }) {
   const [full, setFull] = useState(false);
   const videoRef = useRef(null);
@@ -72,6 +81,12 @@ function FragmentPlayer({ media, fragment, onClose }) {
     if (fragment.end_time != null && v.currentTime >= fragment.end_time) v.pause();
   };
 
+  // «12.5 МБ · 28.11.2026, 19:31» — размер и дата из БД вместо неинформативного имени файла
+  const metaLine = [
+    media.file_size ? formatFileSize(media.file_size) : null,
+    media.created_at ? new Date(media.created_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }) : null
+  ].filter(Boolean).join(' · ');
+
   return (
     <div style={{
       position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 2000,
@@ -86,11 +101,23 @@ function FragmentPlayer({ media, fragment, onClose }) {
           onTimeUpdate={handleTimeUpdate}
           style={{ width: '100%', maxHeight: '70vh', borderRadius: '8px', backgroundColor: '#000' }}
         />
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
-          <div style={{ color: '#fff', fontSize: '14px', flex: 1 }}>
-            {fragment && !full
-              ? `Фрагмент ${fmtTime(fragment.start_time)} — ${fmtTime(fragment.end_time)}`
-              : media.file_name}
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
+          <div style={{ color: '#fff', flex: 1, minWidth: '200px' }}>
+            {fragment && !full && (
+              <div style={{ fontWeight: 'bold', fontSize: '15px', marginBottom: '4px' }}>
+                Фрагмент {fmtTime(fragment.start_time)} — {fmtTime(fragment.end_time)}
+              </div>
+            )}
+            {media.description && (
+              <div style={{ fontSize: '14px', lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>
+                {media.description}
+              </div>
+            )}
+            {metaLine && (
+              <div style={{ fontSize: '12px', color: '#adb5bd', marginTop: '2px' }}>
+                {metaLine}
+              </div>
+            )}
           </div>
           {fragment && (
             <button onClick={() => setFull(f => !f)} style={{
@@ -112,6 +139,7 @@ function FragmentPlayer({ media, fragment, onClose }) {
   );
 }
 
+
 // Карточка в ленте: название, крупная главная картинка (медиа №1),
 // мелкие доп-медиа (№2+), кнопка «Раскрыть описание»
 function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
@@ -122,6 +150,14 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
 
   const mainPreview = main ? mediaPreviewUrl(main, card.fragments) : null;
   const mainIsDoc = main && main.file_type === 'document';
+
+  // Фрагменты главного видео — каждый отдельной кликабельной миниатюрой
+  const mainFragments = main && main.file_type === 'video'
+    ? (card.fragments || [])
+        .filter(fr => fr.media_file_id === main.id)
+        .sort((a, b) => (a.start_time || 0) - (b.start_time || 0))
+        .slice(1) // первый фрагмент уже показан большим превью слева — в миниатюрах только остальные
+    : [];
 
   // Блок с описанием — общий для обеих раскладок
   const descriptionBlock = card.description && (
@@ -135,7 +171,8 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
       {expanded && (
         <div style={{
           marginTop: '10px', padding: '10px', backgroundColor: '#f8f9fa',
-          borderRadius: '6px', fontSize: '14px', lineHeight: 1.5, whiteSpace: 'pre-wrap'
+          borderRadius: '6px', fontSize: '14px', lineHeight: 1.5, whiteSpace: 'pre-wrap',
+          textAlign: 'left'
         }}>
           {card.description}
         </div>
@@ -158,11 +195,25 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
             style={{ cursor: 'pointer', flex: '1 1 320px', minWidth: '280px', maxWidth: '560px' }}
           >
             {mainPreview ? (
-              <img
-                src={mainPreview}
-                alt={main.file_name}
-                style={{ width: '100%', maxHeight: '420px', objectFit: 'cover', borderRadius: '8px', display: 'block' }}
-              />
+              <div style={{ position: 'relative' }}>
+                <img
+                  src={mainPreview}
+                  alt={main.file_name}
+                  style={{
+                    width: '100%', maxHeight: '420px', objectFit: 'cover', display: 'block',
+                    borderRadius: main.file_type === 'video' ? '8px' : '0'
+                  }}
+                />
+                {main.file_type === 'video' && (
+                  <div style={{
+                    position: 'absolute', top: '8px', left: '8px',
+                    background: 'rgba(0,0,0,0.65)', color: '#fff',
+                    padding: '2px 10px', borderRadius: '12px', fontSize: '12px'
+                  }}>
+                    🎬 Видео
+                  </div>
+                )}
+              </div>
             ) : mainIsDoc ? (
               <div style={{
                 height: '200px', borderRadius: '8px', border: '1px solid #dee2e6', backgroundColor: '#f8f9fa',
@@ -182,6 +233,33 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
 
           {/* Правая колонка: доп-медиа + кнопка описания */}
           <div style={{ flex: '1 1 220px', minWidth: '200px', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {mainFragments.length > 0 && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {mainFragments.map(fr => (
+                  <div
+                    key={fr.id}
+                    onClick={() => onOpenMedia(main, card, fr)}
+                    title={`Фрагмент ${fmtTime(fr.start_time)} — ${fmtTime(fr.end_time)}`}
+                    style={{ cursor: 'pointer', width: '150px', height: '100px', overflow: 'hidden', border: '1px solid #dee2e6', borderRadius: '6px', position: 'relative' }}
+                  >
+                    <img
+                      src={`${API_URL}/api/video/thumb/${fr.id}/${fr.thumbnail_time ?? fr.start_time}`}
+                      alt={`Фрагмент ${fmtTime(fr.start_time)}`}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    />
+                    <div style={{
+                      position: 'absolute', bottom: '4px', left: '4px',
+                      background: 'rgba(0,0,0,0.75)', color: '#fff',
+                      border: '1px solid rgba(255,255,255,0.6)',
+                      borderRadius: '4px', fontSize: '11px', padding: '1px 6px', lineHeight: 1.2
+                    }}>
+                      ▶ {fmtTime(fr.start_time)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {rest.length > 0 && (
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 {rest.map(m => {
@@ -190,11 +268,23 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
                     <div
                       key={m.id}
                       onClick={() => onOpenMedia(m, card)}
-                      style={{ cursor: 'pointer', width: '150px', height: '100px', borderRadius: '6px', overflow: 'hidden', border: '1px solid #dee2e6' }}
+                      style={{ cursor: 'pointer', width: '150px', height: '100px', overflow: 'hidden', border: '1px solid #dee2e6', borderRadius: m.file_type === 'video' ? '6px' : '0' }}
                     >
                       {preview ? (
-                        <img src={preview} alt={m.file_name}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                        <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+                          <img src={preview} alt={m.file_name}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                          {m.file_type === 'video' && (
+                            <div style={{
+                              position: 'absolute', top: '4px', left: '4px',
+                              background: 'rgba(0,0,0,0.75)', color: '#fff',
+                              border: '1.5px solid rgba(255,255,255,0.9)',
+                              borderRadius: '10px', fontSize: '12px', padding: '2px 8px', lineHeight: 1
+                            }}>
+                              🎬 Видео
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <div style={{
                           width: '100%', height: '100%', backgroundColor: '#f1f3f5',
@@ -299,17 +389,22 @@ export default function SeminarsViewPage({ mode = 'app' }) {
     if (mode === 'app') navigate('/seminars');
   };
 
-  // клик по медиа: видео — плеер фрагментов, картинки/документы — MediaViewer
-  const handleOpenMedia = (media, card) => {
+  // клик по медиа: видео — плеер фрагментов, картинки/документы — MediaViewer.
+  // Третий аргумент — конкретный фрагмент (клик по миниатюре фрагмента);
+  // без него видео открывается на первом фрагменте, как раньше.
+  const handleOpenMedia = (media, card, fragment = undefined) => {
     if (media.file_type === 'video') {
-      const fragment = (card.fragments || [])
-        .filter(f => f.media_file_id === media.id && f.start_time != null)
-        .sort((a, b) => (a.start_time || 0) - (b.start_time || 0))[0];
-      setViewingMedia({ media, fragment: fragment || null });
+      if (fragment === undefined) {
+        fragment = (card.fragments || [])
+          .filter(f => f.media_file_id === media.id && f.start_time != null)
+          .sort((a, b) => (a.start_time || 0) - (b.start_time || 0))[0] || null;
+      }
+      setViewingMedia({ media, fragment });
     } else {
       setViewingMedia({ media, fragment: null });
     }
   };
+
 
   // ===== Список семинаров (только mode="app") =====
   if (mode === 'app' && !feed) {
@@ -345,7 +440,9 @@ export default function SeminarsViewPage({ mode = 'app' }) {
           ))
         )}
         {viewingMedia && viewingMedia.fragment === null && viewingMedia.media.file_type !== 'video' && (
-          <MediaViewer media={viewingMedia.media} onClose={() => setViewingMedia(null)} />
+          <div style={{ position: 'fixed', inset: 0, zIndex: 2000, backgroundColor: '#000' }}>
+            <MediaViewer media={viewingMedia.media} onClose={() => setViewingMedia(null)} />
+          </div>
         )}
         {viewingMedia && viewingMedia.media.file_type === 'video' && (
           <FragmentPlayer
@@ -466,7 +563,9 @@ export default function SeminarsViewPage({ mode = 'app' }) {
         />
       )}
       {viewingMedia && viewingMedia.media.file_type !== 'video' && (
-        <MediaViewer media={viewingMedia.media} onClose={() => setViewingMedia(null)} />
+        <div style={{ position: 'fixed', inset: 0, zIndex: 2000, backgroundColor: '#000' }}>
+          <MediaViewer media={viewingMedia.media} onClose={() => setViewingMedia(null)} />
+        </div>
       )}
     </div>
   );

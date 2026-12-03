@@ -71,16 +71,30 @@ export function AuthProvider({ children }) {
   };
 
   const login = async (phone, password, rememberMe) => {
-    const deviceId = await getDeviceId();  // 👈 Получаем ID    
-    const response = await fetch(`${API_URL}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ phone, password, rememberMe, deviceId })
-    });
+    const deviceId = await getDeviceId();  // 👈 Получаем ID
 
-    const data = await response.json();
-    
+    let response;
+    try {
+      response = await fetch(`${API_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ phone, password, rememberMe, deviceId })
+      });
+    } catch (networkErr) {
+      // Запрос вообще не дошёл (нет сети, сервер недоступен) —
+      // это не «неверный пароль» и никак не связано с лимитом попыток
+      throw new Error('Нет связи с сервером. Проверьте интернет и попробуйте позже.');
+    }
+
+    // Ответ может прийти и не в JSON (например, страница ошибки прокси) — не падаем на разборе
+    let data = {};
+    try { data = await response.json(); } catch (e) { /* пусто */ }
+
+    if (response.status === 503) {
+      throw new Error(data.error || 'Сервис временно недоступен. Попробуйте позже.');
+    }
+
     if (!response.ok) {
       throw new Error(data.error || 'Ошибка входа');
     }

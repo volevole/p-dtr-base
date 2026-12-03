@@ -12,19 +12,90 @@ const {
 const { requireAuth } = require('../middleware/auth');
 const { sendPushToUser } = require('../services/notifications');
 
-// Rate limit для входа: 5 попыток за 15 минут
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 5,
-  message: { success: false, error: 'Слишком много попыток входа. Попробуйте через 15 минут.' }
-});
+// Rate limit для входа: 5 НЕУДАЧНЫХ попыток за 15 минут на IP.
+// Учитываем только 401 (неверный телефон/пароль). Ошибки сервера (500/503 —
+// нет связи с БД и т.п.) не считаются: человек не должен ловить бан из-за
+// упавшего сервера. Успешные входы тоже не считаются — счётчик брутфорса
+// по auth_logs работает независимо.
+const failedLoginsByIp = new Map(); // ip -> { count, resetAt }
 
-// Rate limit для регистрации: 3 заявки за 1 час
-const registerLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,
-  max: 3,
-  message: { success: false, error: 'Слишком много попыток регистрации. Попробуйте позже.' }
-});
+const loginLimiter = (req, res, next) => {
+  const key = req.ip || req.connection?.remoteAddress || 'unknown';
+  const now = Date.now();
+  const WINDOW = 15 * 60 * 1000;
+  const MAX = 5;
+
+  // Чистим устаревшие записи, чтобы Map не рос бесконечно
+  if (failedLoginsByIp.size > 500) {
+    for (const [k, v] of failedLoginsByIp) {
+      if (now >= v.resetAt) failedLoginsByIp.delete(k);
+    }
+  }
+
+  const entry = failedLoginsByIp.get(key);
+  if (entry && entry.count >= MAX && now < entry.resetAt) {
+    const mins = Math.max(1, Math.ceil((entry.resetAt - now) / 60000));
+    return res.status(429).json({
+      success: false,
+      error: `Слишком много попыток входа. Попробуйте через ${mins} мин.`
+    });
+  }
+
+  // Счётчик инкрементируем по факту ответа — и только на 401
+  res.on('finish', () => {
+    if (res.statusCode === 401) {
+      let e = failedLoginsByIp.get(key);
+      if (!e || now >= e.resetAt) e = { count: 0, resetAt: now + WINDOW };
+      e.count++;
+      failedLoginsByIp.set(key, e);
+    }
+  });
+
+  next();
+};
+
+
+// Rate limit для регистрации: 3 НЕУДАЧНЫХ заявки за 1 час на IP.
+// Считаем только 400 (ошибки формы: телефон занят, короткий пароль) —
+// это осмысленные попытки. Ошибки сервера (500/503 — БД и т.п.) и успешные
+// заявки не считаются: честный пользователь не должен попасть в бан из-за
+// лежащего сервера.
+const failedRegistersByIp = new Map(); // ip -> { count, resetAt }
+
+const registerLimiter = (req, res, next) => {
+  const key = req.ip || req.connection?.remoteAddress || 'unknown';
+  const now = Date.now();
+  const WINDOW = 60 * 60 * 1000;
+  const MAX = 3;
+
+  // Чистим устаревшие записи
+  if (failedRegistersByIp.size > 500) {
+    for (const [k, v] of failedRegistersByIp) {
+      if (now >= v.resetAt) failedRegistersByIp.delete(k);
+    }
+  }
+
+  const entry = failedRegistersByIp.get(key);
+  if (entry && entry.count >= MAX && now < entry.resetAt) {
+    const mins = Math.max(1, Math.ceil((entry.resetAt - now) / 60000));
+    return res.status(429).json({
+      success: false,
+      error: `Слишком много попыток регистрации. Попробуйте через ${mins} мин.`
+    });
+  }
+
+  // Инкремент по факту ответа — и только на 400
+  res.on('finish', () => {
+    if (res.statusCode === 400) {
+      let e = failedRegistersByIp.get(key);
+      if (!e || now >= e.resetAt) e = { count: 0, resetAt: now + WINDOW };
+      e.count++;
+      failedRegistersByIp.set(key, e);
+    }
+  });
+
+  next();
+};
 
 /**
  * POST /api/auth/register — регистрация
@@ -72,7 +143,8 @@ const registerLimiter = rateLimit({
       });
     } catch (err) {
       console.error('[POST /api/auth/register] Error:', err.message);
-      res.status(500).json({ success: false, error: 'Ошибка сервера' });
+      // 503 — временная недоступность (БД и т.п.), лимитер такие ответы не считает
+      res.status(503).json({ success: false, error: 'Сервис временно недоступен. Попробуйте позже.' });
     }
   });
   
@@ -222,8 +294,10 @@ const registerLimiter = rateLimit({
             const checkRes = await client.query('SELECT device_id FROM users WHERE id = $1', [user.id]);
             console.log('✅ Обновление прошло. В БД теперь device_id:', checkRes.rows[0].device_id);
         } else {
+            // Без deviceId обновляем только last_login_at ($1 — единственный параметр,
+            // раньше стояло $2 и запрос падал с "cannot determine type of parameter")
             await client.query(
-                'UPDATE users SET last_login_at = NOW() WHERE id = $2', 
+                'UPDATE users SET last_login_at = NOW() WHERE id = $1', 
                 [user.id]
             );
             console.log('⚠️ Device ID пустой, обновлен только last_login_at');
@@ -262,7 +336,9 @@ const registerLimiter = rateLimit({
         });
         } catch (err) {
         console.error('[POST /api/auth/login] Error:', err.message);
-        res.status(500).json({ success: false, error: 'Ошибка сервера' });
+        // 503 — временная недоступность (БД и т.п.), а не вина пользователя:
+        // лимитер такие ответы не считает
+        res.status(503).json({ success: false, error: 'Сервис временно недоступен. Попробуйте позже.' });
         }
     });
   

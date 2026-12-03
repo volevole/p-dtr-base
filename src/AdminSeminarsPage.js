@@ -34,13 +34,19 @@ export default function AdminSeminarsPage() {
   const [sectionOrderDrafts, setSectionOrderDrafts] = useState({});
   const [cardOrderDrafts, setCardOrderDrafts] = useState({});
 
+    // Форма редактирования семинара/раздела (вместо window.prompt)
+  const [editing, setEditing] = useState(null); // { type: 'seminar'|'section', id, seminarId, title, description }
+
+    // Подсветка элемента при возврате из редактирования карточки
+  const [highlight, setHighlight] = useState(null); // { seminarId, sectionId, cardId }
+
 
   const navigate = useNavigate();
 
     const location = useLocation();
 
     // Возврат из редактирования карточки: раскрываем дерево ровно до той карточки,
-    // которую редактировали, и подтягиваем данные разделов/карточек для отображения
+    // которую редактировали, и подсвечиваем путь семинар → раздел → карточка
     useEffect(() => {
         const st = location.state;
         if (st?.openCardId && st?.seminarId && st?.sectionId) {
@@ -48,8 +54,12 @@ export default function AdminSeminarsPage() {
         setExpandedSections(prev => ({ ...prev, [st.sectionId]: true }));
         fetchSections(st.seminarId);
         fetchCards(st.sectionId);
+        setHighlight({ seminarId: st.seminarId, sectionId: st.sectionId, cardId: st.openCardId });
+        const t = setTimeout(() => setHighlight(null), 5000);
+        return () => clearTimeout(t);
         }
     }, []);
+
 
   const isMobile = window.innerWidth <= 768;
 
@@ -93,6 +103,7 @@ export default function AdminSeminarsPage() {
 
   // Переключение раскрытия семинара
   const toggleSeminar = (id) => {
+    setHighlight(null); // пользователь начал своё действие — подсветка больше не нужна
     const isExpanded = !expandedSeminars[id];
     setExpandedSeminars(prev => ({ ...prev, [id]: isExpanded }));
     if (isExpanded && !sectionsData[id]) {
@@ -102,12 +113,14 @@ export default function AdminSeminarsPage() {
 
   // Переключение раскрытия раздела
   const toggleSection = (id) => {
+    setHighlight(null);
     const isExpanded = !expandedSections[id];
     setExpandedSections(prev => ({ ...prev, [id]: isExpanded }));
     if (isExpanded && !cardsData[id]) {
       fetchCards(id);
     }
   };
+
 
     // Русские формы слова: pluralize(2, 'раздел', 'раздела', 'разделов') → 'раздела'
     const pluralize = (n, one, few, many) => {
@@ -234,26 +247,36 @@ export default function AdminSeminarsPage() {
     }
   };
 
-    // Редактирование семинара: название + описание (оба показываются на витрине)
-  const handleEditSeminar = async (seminar) => {
-    const newTitle = window.prompt('Изменить название семинара:', seminar.title);
-    if (newTitle === null || newTitle.trim() === '') return;
-    const newDesc = window.prompt('Описание семинара (показывается на витрине):', seminar.description || '');
-    if (newDesc === null) return;
+    // Редактирование: открываем форму (title + description с переносами)
+  const openEditForm = (type, item, seminarId) => {
+    setEditing({ type, id: item.id, seminarId, title: item.title || '', description: item.description || '' });
+  };
 
+  // Сохранение формы: тот же PUT, что был в prompt-обработчиках
+  const handleSaveEdit = async () => {
+    if (!editing.title.trim()) { alert('Название не может быть пустым'); return; }
     try {
-      const res = await fetch(`${API_URL}/api/video/seminars/${seminar.id}`, {
+      const url = editing.type === 'seminar'
+        ? `${API_URL}/api/video/seminars/${editing.id}`
+        : `${API_URL}/api/video/sections/${editing.id}`;
+      const res = await fetch(url, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ title: newTitle.trim(), description: newDesc })
+        body: JSON.stringify({ title: editing.title.trim(), description: editing.description })
       });
       const data = await res.json();
       if (data.success) {
-        setSeminars(seminars.map(s => s.id === seminar.id ? data.data : s));
+        if (editing.type === 'seminar') {
+          setSeminars(seminars.map(s => s.id === editing.id ? data.data : s));
+        } else {
+          fetchSections(editing.seminarId); // перечитываем — на случай смены порядка
+        }
+        setEditing(null);
       }
     } catch (err) { alert(err.message); }
   };
+
 
   // Переключение публичного доступа семинара
   const handleTogglePublic = async (seminar, isPublic) => {
@@ -272,27 +295,6 @@ export default function AdminSeminarsPage() {
   };
 
 
-  // Редактирование раздела: название + описание (описание показывается на витрине)
-  const handleEditSection = async (section, seminarId) => {
-    const newTitle = window.prompt('Изменить название раздела:', section.title);
-    if (newTitle === null || newTitle.trim() === '') return;
-    const newDesc = window.prompt('Описание раздела (показывается на витрине):', section.description || '');
-    if (newDesc === null) return;
-
-    try {
-      const res = await fetch(`${API_URL}/api/video/sections/${section.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ title: newTitle.trim(), description: newDesc })
-      });
-      const data = await res.json();
-      if (data.success) {
-        // PUT меняет и порядок может сместиться — перечитываем разделы заново
-        fetchSections(seminarId);
-      }
-    } catch (err) { alert(err.message); }
-  };
 
   // Сохранение порядка раздела (кнопка «✓» рядом с числовым полем)
   const handleSaveSectionOrder = async (section, seminarId) => {
@@ -444,7 +446,7 @@ const handleEditCard = async (card, sectionId, seminarId) => {
             
             {/* Заголовок семинара */}
             <div 
-              style={{ padding: '15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', backgroundColor: expandedSeminars[seminar.id] ? '#f8f9fa' : 'white' }}
+              style={{ padding: '15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', transition: 'background-color 0.5s', backgroundColor: highlight?.seminarId === seminar.id ? '#fff3cd' : (expandedSeminars[seminar.id] ? '#e3f2fd' : 'white') }}
               onClick={() => toggleSeminar(seminar.id)}
             >
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -485,7 +487,7 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                     🔗 Ссылка
                   </button>
                 )}
-                <button onClick={(e) => { e.stopPropagation(); handleEditSeminar(seminar); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
+                <button onClick={(e) => { e.stopPropagation(); openEditForm('seminar', seminar); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
                   <FaEdit />
                 </button>
                 <button onClick={(e) => { e.stopPropagation(); handleDeleteSeminar(seminar); }} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer' }}>
@@ -508,7 +510,7 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                       <div key={section.id} style={{ border: '1px solid #dee2e6', borderRadius: '6px', backgroundColor: 'white' }}>                        
                        {/* Заголовок раздела */}
                         <div 
-                          style={{ padding: '10px 15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', fontWeight: 'bold', color: '#495057' }}
+                          style={{ padding: '10px 15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', fontWeight: 'bold', color: '#495057', transition: 'background-color 0.5s', backgroundColor: highlight?.sectionId === section.id ? '#fff3cd' : (expandedSections[section.id] ? '#e3f2fd' : 'transparent') }}
                           onClick={() => toggleSection(section.id)}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
@@ -536,7 +538,7 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                                 </button>
                               )}
                             </div>
-                            <button onClick={(e) => { e.stopPropagation(); handleEditSection(section, seminar.id); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer', fontSize: '12px' }}>
+                            <button onClick={(e) => { e.stopPropagation(); openEditForm('section', section, seminar.id); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer', fontSize: '12px' }}>
                               <FaEdit size={12} />
                             </button>
                             <button onClick={(e) => { e.stopPropagation(); handleDeleteSection(section, seminar.id); }} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer', fontSize: '12px' }}>
@@ -555,7 +557,7 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                               <div style={{ color: '#666', fontSize: '13px' }}>Карточек пока нет.</div>
                             ) : (
                                                                 cardsData[section.id].map(card => (
-                                <div key={card.id} style={{ padding: '8px', borderBottom: '1px dashed #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div key={card.id} style={{ padding: '8px', borderBottom: '1px dashed #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center', transition: 'background-color 0.5s', backgroundColor: highlight?.cardId === card.id ? '#fff3cd' : 'transparent', borderRadius: '4px' }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
                                     {/* Порядок карточки: число + сохранение по кнопке */}
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -653,6 +655,41 @@ const handleEditCard = async (card, sectionId, seminarId) => {
           </div>
         ))}
       </div>
+      {/* Форма редактирования семинара/раздела */}
+      {editing && (
+        <div
+          style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
+          onClick={() => setEditing(null)}
+        >
+          <div
+            style={{ backgroundColor: 'white', borderRadius: '8px', padding: '20px', width: '90%', maxWidth: '480px' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <h3 style={{ margin: '0 0 15px' }}>
+              {editing.type === 'seminar' ? 'Редактирование семинара' : 'Редактирование раздела'}
+            </h3>
+            <label style={{ display: 'block', fontSize: '13px', marginBottom: '4px' }}>Название</label>
+            <input
+              type="text"
+              value={editing.title}
+              onChange={e => setEditing(p => ({ ...p, title: e.target.value }))}
+              autoFocus
+              style={{ width: '100%', padding: '8px', marginBottom: '12px', borderRadius: '4px', border: '1px solid #ddd', boxSizing: 'border-box' }}
+            />
+            <label style={{ display: 'block', fontSize: '13px', marginBottom: '4px' }}>Описание (показывается на витрине)</label>
+            <textarea
+              value={editing.description}
+              onChange={e => setEditing(p => ({ ...p, description: e.target.value }))}
+              rows={4}
+              style={{ width: '100%', padding: '8px', marginBottom: '15px', borderRadius: '4px', border: '1px solid #ddd', boxSizing: 'border-box', resize: 'vertical' }}
+            />
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button onClick={handleSaveEdit} style={{ padding: '8px 16px', backgroundColor: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Сохранить</button>
+              <button onClick={() => setEditing(null)} style={{ padding: '8px 16px', backgroundColor: 'transparent', color: '#dc3545', border: '1px solid #dc3545', borderRadius: '4px', cursor: 'pointer' }}>Отмена</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

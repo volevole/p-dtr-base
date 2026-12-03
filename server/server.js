@@ -3028,8 +3028,9 @@ async function getDirectLink(url) {
 
   } catch (error) {
     console.error('[DEBUG] Critical error in getDirectLink:', error.message);
-    // В случае ошибки возвращаем исходный URL как запасной вариант
-    return url;
+    // Пробрасываем ошибку наверх: «мягкий» возврат исходного URL приводил к тому,
+    // что в file_url затиралась прямая ссылка страницей yadi.sk
+    throw error;
   }
 }
 
@@ -3079,16 +3080,14 @@ async function getFreshPreviewUrl(publicUrl) {
         
       }
       
-      if (previewUrl) {        
-        
-        // Получаем ПРЯМУЮ ссылку на превью
-        // Важно: previewUrl от Яндекса может быть уже прямой ссылкой или публичной страницей
-        const directUrl = await getDirectLink(previewUrl);
-                
-        return directUrl;
+      if (previewUrl) {
+        // data.preview — уже прямая ссылка (downloader.disk.yandex.ru/preview/...),
+        // прогонять её через getDirectLink не нужно: тот лезет в API с именем файла
+        // и получает DiskPublicKeyFormatError, а при сбое возвращает мусор
+        return previewUrl;
       }
     }
-        
+
     return null;
     
   } catch (error) {
@@ -3141,34 +3140,45 @@ app.post('/api/update-media-previews', async (req, res) => {
           continue;
         }
         
-        // 2. Получаем свежее превью от Яндекс.Диска
-        const previewApiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources?public_key=${encodeURIComponent(publicUrl)}&fields=preview`;
-        const previewRes = await fetch(previewApiUrl, {
-          headers: { 'Authorization': `OAuth ${process.env.YANDEX_TOKEN}` }
-        });
-        
-        if (!previewRes.ok) {
-          results.push({ mediaId, success: false, error: `Yandex API error: ${previewRes.status}` });
-          continue;
-        }
-        
-        const previewData = await previewRes.json();
+        // 2. Получаем свежее превью от Яндекс.Диска (с ретраями: превью свежезапубликованного
+        //    файла дозревает несколько секунд — три попытки с паузой 2 сек)
         let thumbnailUrl = null;
-        
-        if (previewData.preview) {
-          if (typeof previewData.preview === 'string') {
-            thumbnailUrl = previewData.preview;
-          } else if (previewData.preview.M) {
-            thumbnailUrl = previewData.preview.M;
-          } else if (previewData.preview.S) {
-            thumbnailUrl = previewData.preview.S;
-          } else if (previewData.preview.L) {
-            thumbnailUrl = previewData.preview.L;
+        let lastApiStatus = null;
+        for (let attempt = 1; attempt <= 3 && !thumbnailUrl; attempt++) {
+          if (attempt > 1) await new Promise(r => setTimeout(r, 2000));
+
+          const previewApiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources?public_key=${encodeURIComponent(publicUrl)}&fields=preview`;
+          const previewRes = await fetch(previewApiUrl, {
+            headers: { 'Authorization': `OAuth ${process.env.YANDEX_TOKEN}` }
+          });
+
+          if (!previewRes.ok) {
+            lastApiStatus = previewRes.status;
+            continue;
+          }
+
+          const previewData = await previewRes.json();
+          if (previewData.preview) {
+            if (typeof previewData.preview === 'string') {
+              thumbnailUrl = previewData.preview;
+            } else if (previewData.preview.M) {
+              thumbnailUrl = previewData.preview.M;
+            } else if (previewData.preview.S) {
+              thumbnailUrl = previewData.preview.S;
+            } else if (previewData.preview.L) {
+              thumbnailUrl = previewData.preview.L;
+            }
           }
         }
-        
+
         if (!thumbnailUrl) {
-          results.push({ mediaId, success: false, error: 'No preview available from Yandex' });
+          results.push({
+            mediaId,
+            success: false,
+            error: lastApiStatus
+              ? `Yandex API error: ${lastApiStatus}`
+              : 'No preview available from Yandex (3 попытки, файл опубликован недавно?)'
+          });
           continue;
         }
         
@@ -3430,10 +3440,11 @@ app.post('/api/refresh-links', async (req, res) => {
   } catch (error) {
     console.error('[REFRESH LINKS] Global error:', error);
     res.status(500).json({ success: false, error: error.message });
-  } finally {
-    await client.end();
   }
+  // ВНИМАНИЕ: client.end() здесь не нужен — connectDB() возвращает общий пул,
+  // его закрытие валит весь сервер (Cannot use a pool after calling end)
 });
+
 
 // GET /api/media/supported-entities — получить список поддерживаемых сущностей
 app.get('/api/media/supported-entities', async (req, res) => {
@@ -3610,60 +3621,53 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
       const yandexPreviewTypes = ['video', 'document', 'image'];
 
       if (yandexPreviewTypes.includes(fileType)) {
-        try {
-          console.log(`[UNIVERSAL UPLOAD] Requesting Yandex preview for ${fileType}`);
-          
-          const previewApiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources?public_key=${encodeURIComponent(publicPageUrl)}&fields=preview,video,image`;
-          
-          const previewRes = await fetch(previewApiUrl, {
-            headers: { 
-              'Authorization': `OAuth ${process.env.YANDEX_TOKEN}`,
-              'Accept': 'application/json'
-            },
-            timeout: 15000
-          });
-          
-          console.log(`[UNIVERSAL UPLOAD] Yandex preview API status: ${previewRes.status}`);
-          
-          if (previewRes.ok) {
+        const previewApiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources?public_key=${encodeURIComponent(publicPageUrl)}&fields=preview,video,image`;
+
+        // Превью у свежезапубликованного файла дозревает несколько секунд — до 3 попыток
+        for (let attempt = 1; attempt <= 3 && !thumbnailUrl; attempt++) {
+          if (attempt > 1) {
+            console.log(`[UNIVERSAL UPLOAD] Превью ещё не готово (попытка ${attempt}/3), ждём 2 сек`);
+            await new Promise(r => setTimeout(r, 2000));
+          }
+          try {
+            const previewRes = await fetch(previewApiUrl, {
+              headers: {
+                'Authorization': `OAuth ${process.env.YANDEX_TOKEN}`,
+                'Accept': 'application/json'
+              },
+              timeout: 15000
+            });
+
+            if (!previewRes.ok) continue;
+
             const previewData = await previewRes.json();
-            
+
             if (previewData.preview) {
               if (typeof previewData.preview === 'string') {
                 thumbnailUrl = previewData.preview;
-                console.log(`[UNIVERSAL UPLOAD] Got string preview`);
-              } else if (typeof previewData.preview === 'object') {
-                if (previewData.preview.S) {
-                  thumbnailUrl = previewData.preview.S;
-                  console.log(`[UNIVERSAL UPLOAD] Got S-size preview`);
-                } else if (previewData.preview.M) {
-                  thumbnailUrl = previewData.preview.M;
-                  //console.log(`[UNIVERSAL UPLOAD] Got M-size preview`);
-                } else {
-                  const firstSize = Object.values(previewData.preview)[0];
-                  if (firstSize) {
-                    thumbnailUrl = firstSize;
-                    //console.log(`[UNIVERSAL UPLOAD] Got first available preview size`);
-                  }
-                }
+              } else if (previewData.preview.S) {
+                thumbnailUrl = previewData.preview.S;
+              } else if (previewData.preview.M) {
+                thumbnailUrl = previewData.preview.M;
+              } else {
+                thumbnailUrl = Object.values(previewData.preview)[0] || null;
               }
             }
-            
+
             if (fileType === 'video' && previewData.video?.duration) {
               durationSeconds = Math.round(previewData.video.duration);
-              console.log(`[UNIVERSAL UPLOAD] Video duration: ${durationSeconds} seconds`);
             }
-            
             if (fileType === 'image' && previewData.image?.width && previewData.image?.height) {
               width = previewData.image.width;
               height = previewData.image.height;
-              console.log(`[UNIVERSAL UPLOAD] Image dimensions: ${width}x${height}`);
             }
+          } catch (previewError) {
+            console.warn(`[UNIVERSAL UPLOAD] Yandex preview error (попытка ${attempt}):`, previewError.message);
           }
-        } catch (previewError) {
-          console.warn(`[UNIVERSAL UPLOAD] Yandex preview error:`, previewError.message);
         }
+        console.log(`[UNIVERSAL UPLOAD] Превью после загрузки: ${thumbnailUrl ? 'получено' : 'не получено (дозреет — обновится по кнопке Превью)'}`);
       }
+
 
       // 7. Обработка thumbnail от клиента
       const thumbnailFile = req.files?.thumbnail?.[0];
@@ -4079,7 +4083,7 @@ app.get('/api/yandex/import/list', requireAuth, async (req, res) => {
 
   try {
     const response = await fetch(
-      `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(path)}&limit=200&fields=_embedded.items.name,_embedded.items.path,_embedded.items.size,_embedded.items.mime_type,_embedded.items.media_type,_embedded.items.modified`,
+      `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(path)}&limit=200&fields=_embedded.items.name,_embedded.items.path,_embedded.items.size,_embedded.items.mime_type,_embedded.items.media_type,_embedded.items.modified,_embedded.items.preview`,
       { headers: { 'Authorization': `OAuth ${YANDEX_TOKEN}` } }
     );
 
@@ -4099,8 +4103,44 @@ app.get('/api/yandex/import/list', requireAuth, async (req, res) => {
       size: item.size,
       mime_type: item.mime_type,
       media_type: item.media_type,
-      modified: item.modified
+      modified: item.modified,
+      preview: item.preview || null
     }));
+
+    // Статус каждого файла: есть ли запись в media_files и привязан ли к сущностям.
+    // unused  — файла нет в базе (ещё ни разу не импортирован)
+    // imported — запись в media_files есть, но entity_media не ссылается
+    // linked  — файл привязан к одной или нескольким сущностям
+    if (files.length > 0) {
+      const names = files.map(f => f.name);
+      const client = await connectDB();
+      const linkedRes = await client.query(
+        `SELECT m.file_name, COUNT(*)::int AS cnt
+         FROM media_files m
+         JOIN entity_media em ON em.media_file_id = m.id
+         WHERE m.file_name = ANY($1)
+         GROUP BY m.file_name`,
+        [names]
+      );
+      const linkedBy = {};
+      for (const r of linkedRes.rows) linkedBy[r.file_name] = r.cnt;
+      const importedRes = await client.query(
+        'SELECT file_name FROM media_files WHERE file_name = ANY($1)',
+        [names]
+      );
+      const importedSet = new Set(importedRes.rows.map(r => r.file_name));
+
+      for (const f of files) {
+        if (linkedBy[f.name]) {
+          f.status = 'linked';
+          f.linked_count = linkedBy[f.name];
+        } else if (importedSet.has(f.name)) {
+          f.status = 'imported';
+        } else {
+          f.status = 'unused';
+        }
+      }
+    }
 
     res.json({ success: true, files });
   } catch (error) {

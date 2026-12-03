@@ -97,7 +97,12 @@ function CardEditPage() {
     <div className="edit-page" style={{ maxWidth: '1000px', margin: '0 auto', padding: '20px' }}>
       
       <div style={{ marginBottom: '20px', display: 'flex', gap: '20px' }}>
-        <Link to="/admin/seminars" state={backState}>← К списку семинаров</Link>
+        <span style={{ display: 'flex', gap: '15px', marginBottom: '10px' }}>
+          {/* Свёрнутый список, без состояния раскрытия */}
+          <Link to="/admin/seminars" style={{ textDecoration: 'none' }}>← К списку семинаров</Link>
+          {/* К карточкам семинара: список раскрыт, нужный семинар и раздел открыты */}
+          <Link to="/admin/seminars" state={backState}>К карточкам семинара</Link>
+        </span>
       </div>
 
       <h2>Редактирование карточки: {card?.title}</h2>
@@ -152,7 +157,7 @@ function CardEditPage() {
         }}>
           <button
             type="button"
-            onClick={() => navigate('/admin/seminars')}
+            onClick={() => navigate('/admin/seminars', { state: backState })}
             style={{
               padding: '10px 20px',
               backgroundColor: '#6c757d',
