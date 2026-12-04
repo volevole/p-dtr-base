@@ -24,6 +24,9 @@ function AllMediaPage() {
   const [loadingPreviews, setLoadingPreviews] = useState({});
   const [deletingOrphaned, setDeletingOrphaned] = useState({});  //индикатор процесса удаления осиротевшего файла
   const [deletingTimer, setDeletingTimer] = useState({});  //состояние для хранения elapsed времени каждого удаляемого файла
+  const [previewReport, setPreviewReport] = useState(null);
+  const [checkingPreviews, setCheckingPreviews] = useState(false);
+
 
   const isCurlMode = config.YANDEX_DISK_MODE === 'curl';
 
@@ -33,13 +36,26 @@ function AllMediaPage() {
   };
 
   const isPreviewExpired = (file) => {
+    // В curl- и embed-режимах превью строится на лету из public_url через прокси —
+    // thumbnail_url в БД не источник истины, и его «устаревание» ни на что не влияет.
+    // Реальные файлы без превью у Я.Диска показывает кнопка «Проверить битые превью»
+    const mode = config.YANDEX_DISK_MODE;
+    if (mode === 'curl' || mode === 'embed') return false;
+
+    // Режим legacy: превью берётся из БД — тут свежесть важна
     if (!file.thumbnail_url) return true;
     if (!file.thumbnail_updated_at) return true;
     const updatedAt = new Date(file.thumbnail_updated_at);
     const now = new Date();
     const daysDiff = (now - updatedAt) / (1000 * 60 * 60 * 24);
+    // Битые превью от старого бага: в thumbnail_url записывалась страница Я.Диска (yadi.sk) вместо изображения
+    if (file.thumbnail_url === file.public_url) return true;
+    if (file.thumbnail_url.includes('yadi.sk')) return true;
+    // Прямая ссылка (фолбэк для картинок без превью) живёт меньше превью-ссылки — обновляем раз в сутки
+    if (file.thumbnail_url.includes('downloader.disk.yandex.ru')) return daysDiff > 1;
     return daysDiff > 7;
   };
+
 
   const handleForceUpdatePreviews = async () => {
     const filesToUpdate = mediaFiles;
@@ -408,6 +424,30 @@ function AllMediaPage() {
     }
   };
 
+  // Проверка: у каких изображений Я.Диск так и не сгенерировал превью
+  // (эти файлы живут на фолбэке — отдаются целиком вместо миниатюры)
+  const checkYandexPreviews = async () => {
+    setCheckingPreviews(true);
+    try {
+      const r = await fetch(`${API_URL}/api/preview-report`, { credentials: 'include' });
+      const d = await r.json();
+      if (!d.success) {
+        // Ошибку показываем явно, а не молча оставляем отчёт пустым
+        alert(`Сервер вернул ошибку (HTTP ${r.status}): ${d.error || 'без описания'}`);
+        setPreviewReport(null);
+      } else {
+        setPreviewReport(d);
+      }
+    } catch (e) {
+      alert('Ошибка проверки превью: ' + e.message);
+    } finally {
+      setCheckingPreviews(false);
+    }
+  };
+
+
+
+
   if (loading) return <div style={{ padding: '2rem' }}>Загрузка...</div>;
 
   return (
@@ -483,7 +523,8 @@ function AllMediaPage() {
           onClick={handleUpdatePreviews} 
           disabled={updatingPreviews} 
           style={buttonStyle('#17a2b8', updatingPreviews)}
-          title="Обновить превью для файлов с устаревшими или отсутствующими превью (включая изображения)"
+          title="Обновить превью для файлов с устаревшими или отсутствующими превью (включая изображения), 
+            для режима curl или embed - превью не устаревает никогда, а для legacy (он устаревший и не используется) превью устаревает за 7 дней"
         >
           {updatingPreviews ? '⏳ Обновление...' : `🖼️ Обновить устаревшие (${mediaFiles.filter(f => isPreviewExpired(f)).length})`}
         </button>
@@ -506,6 +547,40 @@ function AllMediaPage() {
         >
           {findingOrphaned ? '⏳ Поиск...' : '🔍 Найти файлы без записей в БД'}
         </button>
+
+        <button
+          onClick={checkYandexPreviews}
+          disabled={checkingPreviews}
+          style={buttonStyle('#11a938', checkingPreviews)}          
+           title="Найти все медиа-файлы на Я-Диске, для которых он не сформировал превью (это баг Я-Диска и не ясно, как с этим бороться, 
+           для таких файлов, если это картинка,  вместо миниатюр скачивается картинка целиком. Отчёт работает около минуты."
+        >
+          {checkingPreviews ? 'Проверяю...' : '🔍 Проверить битые превью у Я.Диска'}
+        </button>
+
+        {previewReport && (
+          <div style={{ marginTop: '8px', fontSize: '13px', color: '#495057', whiteSpace: 'pre-line', textAlign: 'left' }}>
+
+            {previewReport.noPreview.length === 0
+                ? `У всех ${previewReport.total} изображений Я.Диск сгенерировал превью ✓`
+                : `Изображения без превью у Я.Диска: ${previewReport.noPreview.length} из ${previewReport.total}. Эти файлы отдаются целиком (фолбэк),
+                а не миниатюрой (которой на Я.Диске - в следствие его бага при первоначальной загрузки изображения - на данный момент в сгенерированном виде нет
+                и неизвестно появится ли миниатюра когда-нибудь):`}
+            {previewReport.noPreview.length > 0 && (
+              <ul style={{ margin: '6px 0 0', paddingLeft: '20px' }}>
+                {previewReport.noPreview.map(f => (
+                  <li key={f.id}>
+                    {f.file_name}
+                    {f.size != null && ` — ${Math.round(f.size / 1024)} КБ`}
+                    {f.created_at && ` — загружен ${new Date(f.created_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`}
+                    {f.error && ` — ошибка: ${f.error}`}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
       </div>
 
       {/* Поиск */}

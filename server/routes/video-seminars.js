@@ -140,12 +140,26 @@ router.post('/seminars', requireAuth, async (req, res) => {
 router.delete('/seminars/:id', requireAuth, async (req, res) => {
   const client = await connectDB();
   try {
+    await client.query('BEGIN');
+    // Связи всех карточек всех разделов семинара — до каскадного удаления
+    await client.query(
+      `DELETE FROM entity_media
+       WHERE entity_type = 'videocard'
+         AND entity_id IN (
+           SELECT id FROM videoseminar_cards
+           WHERE section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = $1)
+         )`,
+      [req.params.id]
+    );
     await client.query('DELETE FROM videoseminar_seminars WHERE id = $1', [req.params.id]);
+    await client.query('COMMIT');
     res.json({ success: true });
   } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (e) { /* уже откатано */ }
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
 
 
 // PUT /api/video/seminars/:id — обновить семинар.
@@ -335,12 +349,23 @@ router.post('/seminars/:seminarId/sections', requireAuth, async (req, res) => {
 router.delete('/sections/:id', requireAuth, async (req, res) => {
   const client = await connectDB();
   try {
+    await client.query('BEGIN');
+    // Связи карточек раздела — до того, как карточки уйдут каскадом вместе с разделом
+    await client.query(
+      `DELETE FROM entity_media
+       WHERE entity_type = 'videocard'
+         AND entity_id IN (SELECT id FROM videoseminar_cards WHERE section_id = $1)`,
+      [req.params.id]
+    );
     await client.query('DELETE FROM videoseminar_sections WHERE id = $1', [req.params.id]);
+    await client.query('COMMIT');
     res.json({ success: true });
   } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (e) { /* уже откатано */ }
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
 
 // PUT /api/video/sections/:id — обновить раздел.
 // COALESCE: обновляются только переданные поля — правка названия не стирает описание и порядок
@@ -369,19 +394,41 @@ router.put('/sections/:id', requireAuth, async (req, res) => {
 router.get('/sections/:sectionId/cards', async (req, res) => {
   const client = await connectDB();
   try {
-    // Карточки раздела + счётчик видеофрагментов одной таблицей (без N+1 запросов)
+    // Карточки раздела + счётчик «что увидит зритель»: каждая картинка +1,
+    // каждый видеофрагмент +1, видео без единого фрагмента +1 (оно целиком и есть «одно разное»)
     const cardsRes = await client.query(
-      `SELECT c.*, COALESCE(f.cnt, 0) AS fragment_count
+      `SELECT c.*, COALESCE(m.cnt, 0) AS fragment_count
        FROM videoseminar_cards c
        LEFT JOIN (
-         SELECT card_id, COUNT(*) AS cnt
-         FROM videoseminar_video_fragments
-         GROUP BY card_id
-       ) f ON f.card_id = c.id
+         SELECT u.card_id, COUNT(*) AS cnt
+         FROM (
+           -- фрагменты: по одному на каждый
+           SELECT f.card_id, 'f' || f.id AS item_key
+           FROM videoseminar_video_fragments f
+           UNION ALL
+           -- картинки, аудио и документы: уникальный файл = +1, дубли связи не удваивают счётчик
+           SELECT DISTINCT em.entity_id, 'm' || em.media_file_id
+           FROM entity_media em
+           JOIN media_files mf ON mf.id = em.media_file_id
+           WHERE em.entity_type = 'videocard' AND mf.file_type IN ('image', 'audio', 'document')
+           UNION ALL
+           -- видео, у которого в этой карточке нет ни одного фрагмента
+           SELECT DISTINCT em.entity_id, 'v' || em.media_file_id
+           FROM entity_media em
+           JOIN media_files mf ON mf.id = em.media_file_id
+           WHERE em.entity_type = 'videocard' AND mf.file_type = 'video'
+             AND NOT EXISTS (
+               SELECT 1 FROM videoseminar_video_fragments f
+               WHERE f.card_id = em.entity_id AND f.media_file_id = em.media_file_id
+             )
+         ) u
+         GROUP BY u.card_id
+       ) m ON m.card_id = c.id
        WHERE c.section_id = $1
        ORDER BY c.order_index ASC, c.created_at ASC`,
       [req.params.sectionId]
     );
+
 
     res.json({ success: true, data: cardsRes.rows });
   } catch (error) {
@@ -426,9 +473,17 @@ router.post('/sections/:sectionId/cards', requireAuth, async (req, res) => {
 router.delete('/cards/:id', requireAuth, async (req, res) => {
   const client = await connectDB();
   try {
+    await client.query('BEGIN');
+    // Сначала связи карточки с медиафайлами — иначе останутся висячие строки
+    await client.query(
+      "DELETE FROM entity_media WHERE entity_type = 'videocard' AND entity_id = $1",
+      [req.params.id]
+    );
     await client.query('DELETE FROM videoseminar_cards WHERE id = $1', [req.params.id]);
+    await client.query('COMMIT');
     res.json({ success: true });
   } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (e) { /* уже откатано */ }
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -449,6 +504,170 @@ router.put('/cards/:id', requireAuth, async (req, res) => {
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+
+// ==================== КОПИРОВАНИЕ И ПЕРЕМЕЩЕНИЕ ====================
+
+// Копирование карточки со всеми фрагментами в раздел (внутри открытой транзакции).
+// Медиафайлы остаются общими — копируются только записи фрагментов, поэтому
+// правка таймкодов в копии не задевает оригинал
+async function copyCardRow(client, srcCard, targetSectionId) {
+  const ord = await client.query(
+    'SELECT COALESCE(MAX(order_index), -1) + 1 AS next FROM videoseminar_cards WHERE section_id = $1',
+    [targetSectionId]
+  );
+  const ins = await client.query(
+    `INSERT INTO videoseminar_cards (section_id, title, description, order_index)
+     VALUES ($1, $2, $3, $4) RETURNING *`,
+    [targetSectionId, srcCard.title, srcCard.description, ord.rows[0].next]
+  );
+  const newId = ins.rows[0].id;
+  // Копируем фрагменты (у копии свои таймкоды — правка копии не задевает оригинал)
+  await client.query(
+    `INSERT INTO videoseminar_video_fragments (card_id, media_file_id, start_time, end_time, thumbnail_time)
+     SELECT $1, media_file_id, start_time, end_time, thumbnail_time
+     FROM videoseminar_video_fragments WHERE card_id = $2`,
+    [newId, srcCard.id]
+  );
+  // Копируем связи карточки с медиафайлами (entity_media): медиафайлы остаются общими,
+  // но у копии — собственные строки связей со своим entity_id
+  await client.query(
+    `INSERT INTO entity_media (media_file_id, entity_type, entity_id, relation_type, display_order, metadata)
+     SELECT media_file_id, entity_type, $1, relation_type, display_order, metadata
+     FROM entity_media
+     WHERE entity_type = 'videocard' AND entity_id = $2`,
+    [newId, srcCard.id]
+  );
+  return ins.rows[0];
+}
+
+// Копирование раздела со всеми карточками и фрагментами в семинар (внутри открытой транзакции)
+async function copySectionRow(client, srcSection, targetSeminarId, titleSuffix = '') {
+  const ord = await client.query(
+    'SELECT COALESCE(MAX(order_index), -1) + 1 AS next FROM videoseminar_sections WHERE seminar_id = $1',
+    [targetSeminarId]
+  );
+  const ins = await client.query(
+    `INSERT INTO videoseminar_sections (seminar_id, title, description, order_index)
+     VALUES ($1, $2, $3, $4) RETURNING *`,
+    [targetSeminarId, `${srcSection.title}${titleSuffix}`, srcSection.description, ord.rows[0].next]
+  );
+  const cardsRes = await client.query(
+    'SELECT * FROM videoseminar_cards WHERE section_id = $1',
+    [srcSection.id]
+  );
+  for (const c of cardsRes.rows) {
+    await copyCardRow(client, c, ins.rows[0].id);
+  }
+  return ins.rows[0];
+}
+
+// POST /api/video/cards/:id/copy — копия карточки (с фрагментами) в выбранный раздел
+router.post('/cards/:id/copy', requireAuth, async (req, res) => {
+  const { target_section_id } = req.body;
+  if (!target_section_id) return res.status(400).json({ success: false, error: 'target_section_id обязателен' });
+  const client = await connectDB();
+  try {
+    await client.query('BEGIN');
+    const src = await client.query('SELECT * FROM videoseminar_cards WHERE id = $1', [req.params.id]);
+    if (src.rowCount === 0) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, error: 'Карточка не найдена' }); }
+    const copy = await copyCardRow(client, src.rows[0], target_section_id);
+    const sem = await client.query('SELECT seminar_id FROM videoseminar_sections WHERE id = $1', [target_section_id]);
+    await client.query('COMMIT');
+    res.json({ success: true, data: { card: copy, seminar_id: sem.rows[0] ? sem.rows[0].seminar_id : null } });
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (e) { /* уже откатано */ }
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/video/cards/:id/move — переместить карточку в выбранный раздел (в конец)
+router.post('/cards/:id/move', requireAuth, async (req, res) => {
+  const { target_section_id } = req.body;
+  if (!target_section_id) return res.status(400).json({ success: false, error: 'target_section_id обязателен' });
+  const client = await connectDB();
+  try {
+    const result = await client.query(
+      `UPDATE videoseminar_cards
+       SET section_id = $1,
+           order_index = (SELECT COALESCE(MAX(order_index), -1) + 1 FROM videoseminar_cards WHERE section_id = $1)
+       WHERE id = $2 RETURNING *`,
+      [target_section_id, req.params.id]
+    );
+    if (result.rowCount === 0) return res.status(404).json({ success: false, error: 'Карточка не найдена' });
+    const sem = await client.query('SELECT seminar_id FROM videoseminar_sections WHERE id = $1', [target_section_id]);
+    res.json({ success: true, data: { card: result.rows[0], seminar_id: sem.rows[0] ? sem.rows[0].seminar_id : null } });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/video/sections/:id/copy — копия раздела (с карточками и фрагментами) в семинар
+router.post('/sections/:id/copy', requireAuth, async (req, res) => {
+  const { target_seminar_id } = req.body;
+  if (!target_seminar_id) return res.status(400).json({ success: false, error: 'target_seminar_id обязателен' });
+  const client = await connectDB();
+  try {
+    await client.query('BEGIN');
+    const src = await client.query('SELECT * FROM videoseminar_sections WHERE id = $1', [req.params.id]);
+    if (src.rowCount === 0) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, error: 'Раздел не найден' }); }
+    const copy = await copySectionRow(client, src.rows[0], target_seminar_id, ' (копия)');
+    await client.query('COMMIT');
+    res.json({ success: true, data: { section: copy, seminar_id: target_seminar_id } });
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (e) { /* уже откатано */ }
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/video/sections/:id/move — переместить раздел (с карточками) в семинар (в конец)
+router.post('/sections/:id/move', requireAuth, async (req, res) => {
+  const { target_seminar_id } = req.body;
+  if (!target_seminar_id) return res.status(400).json({ success: false, error: 'target_seminar_id обязателен' });
+  const client = await connectDB();
+  try {
+    const result = await client.query(
+      `UPDATE videoseminar_sections
+       SET seminar_id = $1,
+           order_index = (SELECT COALESCE(MAX(order_index), -1) + 1 FROM videoseminar_sections WHERE seminar_id = $1)
+       WHERE id = $2 RETURNING *`,
+      [target_seminar_id, req.params.id]
+    );
+    if (result.rowCount === 0) return res.status(404).json({ success: false, error: 'Раздел не найден' });
+    res.json({ success: true, data: { section: result.rows[0], seminar_id: target_seminar_id } });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/video/seminars/:id/copy — копия семинара со всеми разделами, карточками и фрагментами.
+// Копия создаётся НЕ публичной (is_public = false) — публичность включается вручную
+router.post('/seminars/:id/copy', requireAuth, async (req, res) => {
+  const client = await connectDB();
+  try {
+    await client.query('BEGIN');
+    const src = await client.query('SELECT * FROM videoseminar_seminars WHERE id = $1', [req.params.id]);
+    if (src.rowCount === 0) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, error: 'Семинар не найден' }); }
+    const seminar = src.rows[0];
+    const newSem = await client.query(
+      `INSERT INTO videoseminar_seminars (title, description, is_public)
+       VALUES ($1, $2, false) RETURNING *`,
+      [`${seminar.title} (копия)`, seminar.description]
+    );
+    const sections = await client.query(
+      'SELECT * FROM videoseminar_sections WHERE seminar_id = $1 ORDER BY order_index ASC',
+      [seminar.id]
+    );
+    for (const s of sections.rows) {
+      await copySectionRow(client, s, newSem.rows[0].id);
+    }
+    await client.query('COMMIT');
+    res.json({ success: true, data: newSem.rows[0] });
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (e) { /* уже откатано */ }
     res.status(500).json({ success: false, error: error.message });
   }
 });

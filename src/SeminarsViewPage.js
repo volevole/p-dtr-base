@@ -151,13 +151,40 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
   const mainPreview = main ? mediaPreviewUrl(main, card.fragments) : null;
   const mainIsDoc = main && main.file_type === 'document';
 
-  // Фрагменты главного видео — каждый отдельной кликабельной миниатюрой
-  const mainFragments = main && main.file_type === 'video'
-    ? (card.fragments || [])
-        .filter(fr => fr.media_file_id === main.id)
-        .sort((a, b) => (a.start_time || 0) - (b.start_time || 0))
-        .slice(1) // первый фрагмент уже показан большим превью слева — в миниатюрах только остальные
-    : [];
+  // Миниатюра фрагмента — кликабельный тайл с таймкодом.
+  // Используется и для главного видео, и для видео из доп-медиа
+  const FragmentThumb = ({ video, fr }) => (
+    <div
+      onClick={() => onOpenMedia(video, card, fr)}
+      title={`Фрагмент ${fmtTime(fr.start_time)} — ${fmtTime(fr.end_time)}`}
+      style={{ cursor: 'pointer', width: '150px', height: '100px', overflow: 'hidden', border: '1px solid #dee2e6', borderRadius: '6px', position: 'relative' }}
+    >
+      <img
+        src={`${API_URL}/api/video/thumb/${fr.id}/${fr.thumbnail_time ?? fr.start_time}`}
+        alt={`Фрагмент ${fmtTime(fr.start_time)}`}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+      />
+      <div style={{
+        position: 'absolute', bottom: '4px', left: '4px',
+        background: 'rgba(0,0,0,0.75)', color: '#fff',
+        border: '1px solid rgba(255,255,255,0.6)',
+        borderRadius: '4px', fontSize: '11px', padding: '1px 6px', lineHeight: 1.2
+      }}>
+        ▶ {fmtTime(fr.start_time)}
+      </div>
+    </div>
+  );
+
+  // Фрагменты видео по id файла, порядок — по таймкоду начала (как в редакторе);
+  // skipFirst — первый фрагмент уже виден в превью самого видео
+  const fragmentsOf = (video, { skipFirst = false } = {}) =>
+    video && video.file_type === 'video'
+      ? (card.fragments || [])
+          .filter(fr => fr.media_file_id === video.id)
+          .sort((a, b) => (a.start_time || 0) - (b.start_time || 0))
+          .slice(skipFirst ? 1 : 0)
+      : [];
+
 
   // Блок с описанием — общий для обеих раскладок
   const descriptionBlock = card.description && (
@@ -223,77 +250,67 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
               </div>
             ) : (
               <div style={{
-                height: '260px', borderRadius: '8px', border: '1px solid #dee2e6', backgroundColor: '#212529',
+                height: '260px', borderRadius: '8px', border: '1px solid #dee2e6', backgroundColor: '#f1f3f5',
                 display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '56px'
               }}>
-                🎬
+                {placeholderIcon(main)}
               </div>
             )}
           </div>
 
           {/* Правая колонка: доп-медиа + кнопка описания */}
           <div style={{ flex: '1 1 220px', minWidth: '200px', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {mainFragments.length > 0 && (
+            {fragmentsOf(main, { skipFirst: true }).length > 0 && (
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {mainFragments.map(fr => (
-                  <div
-                    key={fr.id}
-                    onClick={() => onOpenMedia(main, card, fr)}
-                    title={`Фрагмент ${fmtTime(fr.start_time)} — ${fmtTime(fr.end_time)}`}
-                    style={{ cursor: 'pointer', width: '150px', height: '100px', overflow: 'hidden', border: '1px solid #dee2e6', borderRadius: '6px', position: 'relative' }}
-                  >
-                    <img
-                      src={`${API_URL}/api/video/thumb/${fr.id}/${fr.thumbnail_time ?? fr.start_time}`}
-                      alt={`Фрагмент ${fmtTime(fr.start_time)}`}
-                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                    />
-                    <div style={{
-                      position: 'absolute', bottom: '4px', left: '4px',
-                      background: 'rgba(0,0,0,0.75)', color: '#fff',
-                      border: '1px solid rgba(255,255,255,0.6)',
-                      borderRadius: '4px', fontSize: '11px', padding: '1px 6px', lineHeight: 1.2
-                    }}>
-                      ▶ {fmtTime(fr.start_time)}
-                    </div>
-                  </div>
+                {fragmentsOf(main, { skipFirst: true }).map(fr => (
+                  <FragmentThumb key={fr.id} video={main} fr={fr} />
                 ))}
               </div>
             )}
+
 
             {rest.length > 0 && (
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 {rest.map(m => {
                   const preview = mediaPreviewUrl(m, card.fragments);
+                  const videoFragments = fragmentsOf(m, { skipFirst: true });
                   return (
-                    <div
-                      key={m.id}
-                      onClick={() => onOpenMedia(m, card)}
-                      style={{ cursor: 'pointer', width: '150px', height: '100px', overflow: 'hidden', border: '1px solid #dee2e6', borderRadius: m.file_type === 'video' ? '6px' : '0' }}
-                    >
-                      {preview ? (
-                        <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-                          <img src={preview} alt={m.file_name}
-                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-                          {m.file_type === 'video' && (
-                            <div style={{
-                              position: 'absolute', top: '4px', left: '4px',
-                              background: 'rgba(0,0,0,0.75)', color: '#fff',
-                              border: '1.5px solid rgba(255,255,255,0.9)',
-                              borderRadius: '10px', fontSize: '12px', padding: '2px 8px', lineHeight: 1
-                            }}>
-                              🎬 Видео
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div style={{
-                          width: '100%', height: '100%', backgroundColor: '#f1f3f5',
-                          display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '28px'
-                        }}>
-                          {placeholderIcon(m)}
-                        </div>
-                      )}
-                    </div>
+                    <React.Fragment key={m.id}>
+                      <div
+                        onClick={() => onOpenMedia(m, card)}
+                        style={{ cursor: 'pointer', width: '150px', height: '100px', overflow: 'hidden', border: '1px solid #dee2e6', borderRadius: m.file_type === 'video' ? '6px' : '0' }}
+                      >
+                        {preview ? (
+                          <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+                            <img src={preview} alt={m.file_name}
+                              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                            {m.file_type === 'video' && (
+                              <div style={{
+                                position: 'absolute', top: '4px', left: '4px',
+                                background: 'rgba(0,0,0,0.75)', color: '#fff',
+                                border: '1.5px solid rgba(255,255,255,0.9)',
+                                borderRadius: '10px', fontSize: '12px', padding: '2px 8px', lineHeight: 1
+                              }}>
+                                🎬 Видео
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{
+                            width: '100%', height: '100%', backgroundColor: '#f1f3f5',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '28px'
+                          }}>
+                            {placeholderIcon(m)}
+                          </div>
+                        )}
+                      </div>
+                      {/* Фрагменты видео из доп-медиа: первый уже в миниатюре самого видео,
+                          остальные — отдельными тайлами. Раньше они терялись, если видео
+                          не было главным */}
+                      {videoFragments.map(fr => (
+                        <FragmentThumb key={fr.id} video={m} fr={fr} />
+                      ))}
+                    </React.Fragment>
                   );
                 })}
               </div>

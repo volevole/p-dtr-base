@@ -109,17 +109,23 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
           Нет привязанных видео. Добавьте видео через блок медиафайлов выше.
         </div>
       ) : videos.map(v => {
-        const frags = fragments.filter(f => f.media_file_id === v.id);
+        // Порядок фрагментов — единый с витриной: по возрастанию таймкода начала.
+        // Без сортировки SELECT из БД отдавал строки в непредсказуемом порядке
+        const frags = fragments
+          .filter(f => f.media_file_id === v.id)
+          .sort((a, b) => (a.start_time || 0) - (b.start_time || 0));
         return (
           <div key={v.id} style={{ padding: '10px', borderBottom: '1px dashed #ddd' }}>
             <div style={{ fontWeight: 'bold', fontSize: '13px', marginBottom: '6px' }}>{v.file_name}</div>
             {frags.length === 0 && (
               <div style={{ color: '#666', fontSize: '12px', marginBottom: '6px' }}>Фрагментов пока нет.</div>
             )}
-            {frags.map(f => {
+            {frags.map((f, idx) => {
               const d = drafts[f.id] || {};
               return (
                 <div key={f.id} style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', padding: '6px 0' }}>
+                  {/* Нумерация — порядок тот же, что на витрине (по таймкоду начала) */}
+                  <div style={{ fontWeight: 'bold', color: '#007bff', minWidth: '32px', textAlign: 'center' }}>№{idx + 1}</div>
                   <label>Начало: <input value={d.start || ''} onChange={e => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], start: e.target.value } }))} placeholder="мм:сс" style={{ width: '70px' }} /></label>
                   <label>Конец: <input value={d.end || ''} onChange={e => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], end: e.target.value } }))} placeholder="мм:сс" style={{ width: '70px' }} /></label>
                   <label>Скрин: <input value={d.thumb || ''} onChange={e => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], thumb: e.target.value } }))} placeholder="мм:сс" style={{ width: '70px' }} /></label>

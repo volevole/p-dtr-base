@@ -1,6 +1,6 @@
 // src/AdminSeminarsPage.js
 import React, { useState, useEffect } from 'react';
-import { FaPlus, FaTrash, FaEdit, FaChevronDown, FaChevronRight, FaVideo, FaImage } from 'react-icons/fa';
+import { FaPlus, FaTrash, FaEdit, FaChevronDown, FaChevronRight, FaVideo, FaImage, FaEllipsisV } from 'react-icons/fa';
 import API_URL from './config/api';
 import ButtonWithTooltip from './components/ButtonWithTooltip';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -39,6 +39,12 @@ export default function AdminSeminarsPage() {
 
     // Подсветка элемента при возврате из редактирования карточки
   const [highlight, setHighlight] = useState(null); // { seminarId, sectionId, cardId }
+
+  // Контекстное меню «⋯» и модалка выбора цели для копирования/перемещения
+  const [contextMenu, setContextMenu] = useState(null); // { type, x, y, item, seminarId, sectionId }
+  const [targetPicker, setTargetPicker] = useState(null); // { action: 'copy'|'move', type, item, seminarId, sectionId }
+  const [pickerSemId, setPickerSemId] = useState(null); // раскрытый семинар в модалке
+  const [pickerSections, setPickerSections] = useState(null); // разделы раскрытого семинара в модалке
 
 
   const navigate = useNavigate();
@@ -376,7 +382,7 @@ export default function AdminSeminarsPage() {
 
 
   // Редактирование карточки
-const handleEditCard = async (card, sectionId, seminarId) => {
+  const handleEditCard = async (card, sectionId, seminarId) => {
     navigate(`/admin/videoseminarcard/${card.id}`, {
       state: { seminarId, sectionId }
     });
@@ -384,27 +390,118 @@ const handleEditCard = async (card, sectionId, seminarId) => {
 
   };
 
-    // Удаление карточки (если ещё не сделано — вот готовая версия)
-    const handleDeleteCard = async (card, sectionId) => {
-    // Когда появится CRUD медиа — здесь подставим запрос медиафайлов карточки;
-    // пока медиа в confirm не выводим
-    const ok = confirmWithList(`Удалить карточку "${card.title}"?`, null);
-    if (!ok) return;
+  // Удаление карточки (если ещё не сделано — вот готовая версия)
+  const handleDeleteCard = async (card, sectionId) => {
+  // Когда появится CRUD медиа — здесь подставим запрос медиафайлов карточки;
+  // пока медиа в confirm не выводим
+  const ok = confirmWithList(`Удалить карточку "${card.title}"?`, null);
+  if (!ok) return;
+  try {
+      const res = await fetch(`${API_URL}/api/video/cards/${card.id}`, { method: 'DELETE', credentials: 'include' });
+      const data = await res.json();
+      if (data.success) {
+      setCardsData(prev => ({
+          ...prev,
+          [sectionId]: (prev[sectionId] || []).filter(c => c.id !== card.id)
+      }));
+      } else {
+      alert('Ошибка: ' + (data.error || 'Не удалось удалить карточку'));
+      }
+  } catch (err) {
+      alert('Ошибка удаления: ' + err.message);
+  }
+  };
+
+    // Открытие контекстного меню «⋯» у карточки/раздела/семинара
+  const openContextMenu = (e, type, item, seminarId, sectionId, sourceTitle) => {
+    e.stopPropagation();
+    setContextMenu({ type, item, seminarId, sectionId, sourceTitle, x: e.clientX, y: e.clientY });
+  };
+
+  // Открытие модалки выбора цели
+  const openTargetPicker = (action, type, item, seminarId, sectionId, sourceTitle) => {
+    setContextMenu(null);
+    setPickerSemId(null);
+    setPickerSections(null);
+    setTargetPicker({ action, type, item, seminarId, sectionId, sourceTitle });
+  };
+
+  // Раскрыть семинар в модалке и подтянуть его разделы (для выбора цели карточки)
+  const togglePickerSeminar = async (seminarId) => {
+    if (pickerSemId === seminarId) { setPickerSemId(null); setPickerSections(null); return; }
+    setPickerSemId(seminarId);
+    setPickerSections(null);
     try {
-        const res = await fetch(`${API_URL}/api/video/cards/${card.id}`, { method: 'DELETE', credentials: 'include' });
-        const data = await res.json();
-        if (data.success) {
-        setCardsData(prev => ({
-            ...prev,
-            [sectionId]: (prev[sectionId] || []).filter(c => c.id !== card.id)
-        }));
-        } else {
-        alert('Ошибка: ' + (data.error || 'Не удалось удалить карточку'));
-        }
-    } catch (err) {
-        alert('Ошибка удаления: ' + err.message);
-    }
-    };
+      const res = await fetch(`${API_URL}/api/video/seminars/${seminarId}/sections`, { credentials: 'include' });
+      const data = await res.json();
+      if (data.success) setPickerSections(data.data);
+    } catch (err) { alert('Ошибка: ' + err.message); }
+  };
+
+  // Копирование/перемещение карточки в выбранный раздел
+  const runCardOp = async (action, card, sourceSectionId, targetSectionId) => {
+    try {
+      const res = await fetch(`${API_URL}/api/video/cards/${card.id}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ target_section_id: targetSectionId })
+      });
+      const data = await res.json();
+      if (!data.success) { alert('Ошибка: ' + (data.error || 'не удалось выполнить')); return; }
+      fetchCards(sourceSectionId);
+      if (targetSectionId !== sourceSectionId) fetchCards(targetSectionId);
+      // Раскрываем целевой путь и подсвечиваем результат
+      const targetSemId = data.data.seminar_id;
+      if (targetSemId) {
+        setExpandedSeminars(p => ({ ...p, [targetSemId]: true }));
+        fetchSections(targetSemId);
+      }
+      setExpandedSections(p => ({ ...p, [targetSectionId]: true }));
+      setHighlight({ seminarId: targetSemId, sectionId: targetSectionId, cardId: data.data.card.id });
+      setTimeout(() => setHighlight(null), 5000);
+      setTargetPicker(null);
+    } catch (err) { alert('Ошибка: ' + err.message); }
+  };
+
+  // Копирование/перемещение раздела в выбранный семинар
+  const runSectionOp = async (action, section, sourceSeminarId, targetSeminarId) => {
+    try {
+      const res = await fetch(`${API_URL}/api/video/sections/${section.id}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ target_seminar_id: targetSeminarId })
+      });
+      const data = await res.json();
+      if (!data.success) { alert('Ошибка: ' + (data.error || 'не удалось выполнить')); return; }
+      fetchSections(sourceSeminarId);
+      if (targetSeminarId !== sourceSeminarId) fetchSections(targetSeminarId);
+      setExpandedSeminars(p => ({ ...p, [targetSeminarId]: true }));
+      setHighlight({ seminarId: targetSeminarId, sectionId: data.data.section.id, cardId: null });
+      setTimeout(() => setHighlight(null), 5000);
+      setTargetPicker(null);
+    } catch (err) { alert('Ошибка: ' + err.message); }
+  };
+
+  // Копирование семинара (цель не нужна — копия появляется в общем списке)
+  const handleCopySeminar = async (seminar) => {
+    try {
+      const res = await fetch(`${API_URL}/api/video/seminars/${seminar.id}/copy`, { method: 'POST', credentials: 'include' });
+      const data = await res.json();
+      if (data.success) {
+        setSeminars(prev => [data.data, ...prev]);
+        setContextMenu(null);
+      } else {
+        alert('Ошибка: ' + (data.error || 'не удалось скопировать'));
+      }
+    } catch (err) { alert('Ошибка: ' + err.message); }
+  };
+
+  // Стиль пунктов контекстного меню
+  const menuItemStyle = { display: 'block', width: '100%', padding: '8px 14px', background: 'none', border: 'none', textAlign: 'left', 
+    cursor: 'pointer', fontSize: '13px', color: '#333' };
+
 
   if (loading) return <div style={{ padding: '20px' }}>Загрузка...</div>;
 
@@ -490,8 +587,8 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                 <button onClick={(e) => { e.stopPropagation(); openEditForm('seminar', seminar); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
                   <FaEdit />
                 </button>
-                <button onClick={(e) => { e.stopPropagation(); handleDeleteSeminar(seminar); }} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer' }}>
-                  <FaTrash />
+                <button onClick={(e) => openContextMenu(e, 'seminar', seminar)} title="Ещё действия" style={{ background: 'none', border: 'none', color: '#495057', cursor: 'pointer' }}>
+                  <FaEllipsisV />
                 </button>
               </div>
 
@@ -510,7 +607,8 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                       <div key={section.id} style={{ border: '1px solid #dee2e6', borderRadius: '6px', backgroundColor: 'white' }}>                        
                        {/* Заголовок раздела */}
                         <div 
-                          style={{ padding: '10px 15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', fontWeight: 'bold', color: '#495057', transition: 'background-color 0.5s', backgroundColor: highlight?.sectionId === section.id ? '#fff3cd' : (expandedSections[section.id] ? '#e3f2fd' : 'transparent') }}
+                          style={{ padding: '10px 15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', fontWeight: 'bold', color: '#495057', 
+                            transition: 'background-color 0.5s', backgroundColor: highlight?.sectionId === section.id ? '#fff3cd' : (expandedSections[section.id] ? '#e3f2fd' : 'transparent') }}
                           onClick={() => toggleSection(section.id)}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
@@ -541,8 +639,9 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                             <button onClick={(e) => { e.stopPropagation(); openEditForm('section', section, seminar.id); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer', fontSize: '12px' }}>
                               <FaEdit size={12} />
                             </button>
-                            <button onClick={(e) => { e.stopPropagation(); handleDeleteSection(section, seminar.id); }} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer', fontSize: '12px' }}>
-                              <FaTrash />
+                            <button onClick={(e) => openContextMenu(e, 'section', section, seminar.id, null, seminar.title)} title="Ещё действия" 
+                                  style={{ background: 'none', border: 'none', color: '#495057', cursor: 'pointer' }}>
+                              <FaEllipsisV size={12} />
                             </button>
                           </div>
                         </div>
@@ -578,8 +677,9 @@ const handleEditCard = async (card, sectionId, seminarId) => {
                                     <button onClick={() => handleEditCard(card, section.id, seminar.id)} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
                                       <FaEdit size={12} />
                                     </button>
-                                    <button onClick={() => handleDeleteCard(card, section.id)} style={{ background: 'none', border: 'none', color: '#dc3545', cursor: 'pointer' }}>
-                                        <FaTrash size={12} />
+                                    <button onClick={(e) => openContextMenu(e, 'card', card, seminar.id, section.id, section.title)} title="Ещё действия" 
+                                        style={{ background: 'none', border: 'none', color: '#495057', cursor: 'pointer' }}>
+                                      <FaEllipsisV size={12} />
                                     </button>
                                   </div>
                                   <div style={{ fontSize: '12px', color: '#666' }}>
@@ -655,6 +755,107 @@ const handleEditCard = async (card, sectionId, seminarId) => {
           </div>
         ))}
       </div>
+
+      {/* Контекстное меню «⋯»: скопировать / переместить / удалить */}
+      {contextMenu && (
+        <>
+          <div style={{ position: 'fixed', inset: 0, zIndex: 1090 }} onClick={() => setContextMenu(null)} />
+          <div style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, zIndex: 1100, backgroundColor: 'white', border: '1px solid #dee2e6', borderRadius: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', minWidth: '180px', overflow: 'hidden' }}>
+            <button style={menuItemStyle} onClick={(e) => {
+              e.stopPropagation();
+              const cm = contextMenu;
+              setContextMenu(null);
+              if (cm.type === 'seminar') handleCopySeminar(cm.item);
+              else openTargetPicker('copy', cm.type, cm.item, cm.seminarId, cm.sectionId, cm.sourceTitle);
+            }}>
+              📋 Скопировать
+            </button>
+            {contextMenu.type !== 'seminar' && (
+              <button style={menuItemStyle} onClick={(e) => {
+                e.stopPropagation();
+                const cm = contextMenu;
+                setContextMenu(null);
+                openTargetPicker('move', cm.type, cm.item, cm.seminarId, cm.sectionId, cm.sourceTitle);
+              }}>
+                📦 Переместить
+              </button>
+            )}
+            <button style={{ ...menuItemStyle, color: '#dc3545' }} onClick={(e) => {
+              e.stopPropagation();
+              const cm = contextMenu;
+              setContextMenu(null);
+              if (cm.type === 'seminar') handleDeleteSeminar(cm.item);
+              else if (cm.type === 'section') handleDeleteSection(cm.item, cm.seminarId);
+              else handleDeleteCard(cm.item, cm.sectionId);
+            }}>
+              🗑 Удалить
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Модалка выбора цели для копирования/перемещения */}
+      {targetPicker && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1100 }} onClick={() => setTargetPicker(null)}>
+          <div style={{ backgroundColor: 'white', borderRadius: '8px', padding: '20px', width: '90%', maxWidth: '480px', maxHeight: '80vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 10px' }}>
+              {targetPicker.action === 'copy' ? '📋 Скопировать' : '📦 Переместить'} {targetPicker.type === 'card' ? 'карточку' : 'раздел'} «{targetPicker.item.title}»
+            </h3>
+            <div style={{ fontSize: '13px', color: '#6c757d', marginBottom: '10px' }}>
+              {targetPicker.type === 'card'
+                ? 'Выберите раздел, куда поместить карточку (можно тот же — окажется в конце списка).'
+                : 'Выберите семинар-цель (можно тот же — раздел окажется в конце).'}
+            </div>
+            {seminars.map(s => (
+              <div key={s.id} style={{ marginBottom: '2px' }}>
+                <div
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px', borderRadius: '6px', cursor: 'pointer', backgroundColor: pickerSemId === s.id ? '#e3f2fd' : (s.id === targetPicker.seminarId ? '#fff3cd' : 'transparent') }}
+                  onClick={() => {
+                    if (targetPicker.type === 'section') {
+                      const ok = window.confirm(`${targetPicker.action === 'copy' ? 'Скопировать' : 'Переместить'} раздел «${targetPicker.item.title}» из «${targetPicker.sourceTitle}» в семинар «${s.title}»?`);
+                      if (!ok) return;
+                      runSectionOp(targetPicker.action, targetPicker.item, targetPicker.seminarId, s.id);
+                    } else {
+                      togglePickerSeminar(s.id);
+                    }
+                  }}
+                >
+                  {targetPicker.type === 'card' && (pickerSemId === s.id ? <FaChevronDown size={12} /> : <FaChevronRight size={12} />)}
+                  <span style={{ fontWeight: 'bold', color: '#0d47a1' }}>{s.title}</span>
+                  {targetPicker.type === 'section' && <span style={{ fontSize: '12px', color: '#6c757d' }}>— выбрать</span>}
+                </div>
+                {targetPicker.type === 'card' && pickerSemId === s.id && (
+                  <div style={{ paddingLeft: '26px' }}>
+                    {!pickerSections ? (
+                      <div style={{ fontSize: '13px', color: '#666' }}>Загрузка разделов...</div>
+                    ) : pickerSections.length === 0 ? (
+                      <div style={{ fontSize: '13px', color: '#666' }}>В семинаре нет разделов.</div>
+                    ) : (
+                      pickerSections.map(sec => (
+                        <div
+                          key={sec.id}
+                          style={{ padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', backgroundColor: sec.id === targetPicker.sectionId ? '#fff3cd' : 'transparent' }}
+                          onClick={() => {
+                            const ok = window.confirm(`${targetPicker.action === 'copy' ? 'Скопировать' : 'Переместить'} карточку «${targetPicker.item.title}» из «${targetPicker.sourceTitle}» в раздел «${sec.title}» семинара «${s.title}»?`);
+                            if (!ok) return;
+                            runCardOp(targetPicker.action, targetPicker.item, targetPicker.sectionId, sec.id);
+                          }}
+                        >
+                          {sec.title}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            <div style={{ marginTop: '10px', textAlign: 'right' }}>
+              <button onClick={() => setTargetPicker(null)} style={{ padding: '8px 16px', backgroundColor: 'transparent', color: '#dc3545', border: '1px solid #dc3545', borderRadius: '4px', cursor: 'pointer' }}>Отмена</button>
+            </div>
+          </div>
+        </div>
+      )}
+  
       {/* Форма редактирования семинара/раздела */}
       {editing && (
         <div

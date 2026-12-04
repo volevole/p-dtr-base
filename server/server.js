@@ -3171,6 +3171,18 @@ app.post('/api/update-media-previews', async (req, res) => {
           }
         }
 
+        // Фолбэк для картинок: если Я.Диск превью не отдал (файл опубликован недавно,
+        // Яндекс его ещё не сгенерировал), берём прямую ссылку на сам файл — она валидна
+        // в <img>. Позже плановое обновление заменит её на настоящее превью
+        if (!thumbnailUrl && file.file_type === 'image') {
+          try {
+            thumbnailUrl = await getDirectLink(publicUrl);
+            console.log(`[UPDATE MEDIA PREVIEWS] Прямая ссылка вместо превью для ${file.file_name}`);
+          } catch (e) {
+            console.warn(`[UPDATE MEDIA PREVIEWS] Прямая ссылка не получена для ${file.file_name}: ${e.message}`);
+          }
+        }
+
         if (!thumbnailUrl) {
           results.push({
             mediaId,
@@ -3715,10 +3727,11 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
             console.log(`[UNIVERSAL UPLOAD] Client thumbnail created: ${thumbnailUrl}`);
           }
         }
-      } else if (fileType === 'image' && !thumbnailUrl) {
-        console.log(`[UNIVERSAL UPLOAD] Using image itself as thumbnail`);
-        thumbnailUrl = publicPageUrl;
       }
+      // Для картинок фолбэк «страница вместо превью» убран: publicPageUrl (yadi.sk) — это
+      // HTML-страница, в <img> она рендерится битой иконкой. Оставляем thumbnailUrl пустым —
+      // файл честно попадёт в «Обновить устаревшие» и получит рабочую ссылку
+
 
       // 9. Сохраняем в БД (НОВАЯ СИСТЕМА - через pg)
       const client = await connectDB();
@@ -4484,6 +4497,20 @@ app.get('/api/yandex-preview', async (req, res) => {
       }
       
       if (!previewUrl) {
+        // Фолбэк для изображений: у свежезагруженных файлов Я.Диск может ещё не
+        // сгенерировать превью (дозревает от минут до часов по своим регламентам).
+        // Отдаём редирект на прямую ссылку на сам файл — <img> его покажет.
+        // Когда Яндекс дорисует превью, этот путь перестанет срабатывать сам собой
+        const mediaType = yandexData.media_type || String(yandexData.mime_type || '').split('/')[0];
+        if (mediaType === 'image') {
+          try {
+            const directUrl = await getDirectLink(url);
+            console.log(`[CURL-PROXY-IMAGE] Превью не сгенерировано, отдаю сам файл: ${url}`);
+            return res.redirect(directUrl);
+          } catch (e) {
+            console.warn(`[CURL-PROXY-IMAGE] Фолбэк прямой ссылки не сработал для ${url}: ${e.message}`);
+          }
+        }
         return res.status(404).json({ error: '/api/curl-proxy-image Preview not found' });
       }
       
@@ -4580,6 +4607,50 @@ app.get('/api/curl-proxy-file', async (req, res) => {
   }
 });
 
+// GET /api/preview-report — отчёт: у каких изображений Я.Диск не сгенерировал превью.
+// Такие файлы обслуживаются фолбэком (редирект на сам файл) — полная картинка вместо миниатюры
+app.get('/api/preview-report', async (req, res) => {
+  const client = await connectDB();
+  try {
+    const { rows } = await client.query(
+      `SELECT id, file_name, public_url, thumbnail_url, created_at
+       FROM media_files
+       WHERE file_type = 'image' AND public_url IS NOT NULL
+       ORDER BY id`
+    );
+    const noPreview = [];
+    for (const f of rows) {
+      try {
+        const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources?public_key=${encodeURIComponent(f.public_url)}&preview_size=M`;
+        const r = await fetch(apiUrl);
+        const d = await r.json();
+        const hasPreview = Boolean(
+          d.preview &&
+          (typeof d.preview === 'string' ? d.preview : (d.preview.M || d.preview.S))
+        );
+        if (!hasPreview) {
+          noPreview.push({
+            id: f.id,
+            file_name: f.file_name,
+            size: d.size ?? null,
+            created_at: f.created_at,
+            public_url: f.public_url
+          });
+        }
+        // вежливая пауза, чтобы не упереться в лимиты API Я.Диска
+        await new Promise(ok => setTimeout(ok, 100));
+      } catch (e) {
+        noPreview.push({ id: f.id, file_name: f.file_name, error: e.message });
+      }
+    }
+    res.json({ success: true, total: rows.length, noPreview });
+  } catch (e) {
+    console.error('[ERROR] /api/preview-report:', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+
 // Тестовый эндпоинт для отладки превью
 app.get('/api/test-preview', async (req, res) => {
   const { url, size = 'M' } = req.query;
@@ -4606,6 +4677,18 @@ app.get('/api/test-preview', async (req, res) => {
     }
     
     if (!previewUrl) {
+      // Фолбэк для изображений, симметрично /api/curl-proxy-image:
+      // без превью от Яндекса отдаём сам файл по прямой ссылке
+      const mediaType = data.media_type || String(data.mime_type || '').split('/')[0];
+      if (mediaType === 'image') {
+        try {
+          const directUrl = await getDirectLink(url);
+          console.log(`[YANDEX-PREVIEW] Превью не сгенерировано, отдаю сам файл: ${url}`);
+          return res.redirect(directUrl);
+        } catch (e) {
+          console.warn(`[YANDEX-PREVIEW] Фолбэк прямой ссылки не сработал для ${url}: ${e.message}`);
+        }
+      }
       return res.status(404).json({ error: 'Preview not found' });
     }
     
