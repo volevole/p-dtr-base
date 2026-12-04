@@ -11,6 +11,12 @@ const { ensureVideoCached, streamVideo, STORAGE_DIR } = require('../services/vid
 const THUMBS_DIR = path.join(__dirname, '..', 'storage', 'thumbs');
 if (!fs.existsSync(THUMBS_DIR)) fs.mkdirSync(THUMBS_DIR, { recursive: true });
 
+// Единый таймстемп для всех логов сервера
+for (const level of ['log', 'warn', 'error']) {
+  const orig = console[level].bind(console);
+  console[level] = (...args) => orig(`[${new Date().toLocaleTimeString('ru-RU')}]`, ...args);
+}
+
 
 // GET /api/video/thumb/:fragmentId/:time — кадр видео (из кэша или генерация)
 router.get('/thumb/:fragmentId/:time', async (req, res) => {
@@ -96,6 +102,7 @@ router.get('/poster/:mediaFileId/:time', async (req, res) => {
 
 // ==================== СТРИМИНГ ВИДЕО ====================
 router.get('/stream/:mediaFileId', async (req, res) => {
+  console.log(`[VIDEO] 📺 Стрим-запрос: ${req.params.mediaFileId}, range: ${req.headers.range || 'нет'}`);
   try {
     const videoPath = await ensureVideoCached(req.params.mediaFileId);
     streamVideo(req, res, videoPath);

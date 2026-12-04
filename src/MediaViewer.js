@@ -36,6 +36,7 @@ function MediaViewer({ media, onClose }) {
 
   // Страховка: если blob из кеша оказался мёртвым — один раз перекачиваем из storage
   const retryRef = useRef(false);
+  const videoRetryCountRef = useRef(0);   // другой счётчик попыток
   const [reloadKey, setReloadKey] = useState(0);
 
   const onDocumentLoadSuccess = ({ numPages }) => {
@@ -86,6 +87,14 @@ function MediaViewer({ media, onClose }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+    // Страховка повторной попытки: сбрасывается только при смене просматриваемого файла,
+    // а не при каждом вызове loadFile (иначе повторная попытка перевооружает сама себя)
+    useEffect(() => {
+    retryRef.current = false;
+    videoRetryCountRef.current = 0;   // <-- добавленная строка
+  }, [media.id]);
+
+
   // Упрощённая загрузка файла — всегда через blob для embed, для остальных — прямая ссылка
      useEffect(() => {
     const loadFile = async () => {
@@ -94,7 +103,6 @@ function MediaViewer({ media, onClose }) {
 
       console.log('[MediaViewer] loadFile called', { mode, file_name: media.file_name });
 
-      retryRef.current = false; // новый файл — новая страховка
 
       // 0. Кеш blob'ов — только для лёгких файлов (картинки, PDF)
       if (blobCache.has(media.id)) {
@@ -108,7 +116,9 @@ function MediaViewer({ media, onClose }) {
       const isVideoFile = media.file_type === 'video' || /\.(mp4|webm|mov|avi|mkv)$/i.test(media.file_name || '');
       if (isVideoFile) {
         console.log('[MediaViewer] видео — прямой стриминг с бэкенда');
-        setBlobUrl(`${API_URL}/api/video/stream/${media.id}`);
+        // try=N — уникальный URL на каждую попытку: новый URL заставляет <video>
+        // начать чистую загрузку, а не переиспользовать состояние после ошибки
+        setBlobUrl(`${API_URL}/api/video/stream/${media.id}?try=${reloadKey}`);
         return;
       }
   
@@ -238,19 +248,29 @@ function MediaViewer({ media, onClose }) {
     );
   }
 
-  const handleVideoError = () => {
-    // Одна повторная попытка при любой ошибке: мёртвый blob перекачиваем из кеша,
-    // стриминговый URL — просто перезапрашиваем (на бэкенде мог не успеть скачаться файл)
-    if (!retryRef.current) {
-      retryRef.current = true;
+  const MAX_VIDEO_RETRIES = 24;       // ~2 минуты ожидания закачки на бэкенде
+  const VIDEO_RETRY_DELAY_MS = 5000;
+
+  const handleVideoError = (e) => {
+    // MEDIA_ERR_ABORTED (код 1) — загрузку прервали (перезагрузка элемента, StrictMode).
+    // Это не ошибка воспроизведения: новый запрос уже уходит, не считаем попыткой
+    const errCode = e?.target?.error?.code;
+    if (errCode === 1) {
+      console.log('[MediaViewer] загрузка видео прервана (MEDIA_ERR_ABORTED) — не считаем ошибкой');
+      return;
+    }
+    const attempt = (videoRetryCountRef.current || 0) + 1;
+    if (attempt <= MAX_VIDEO_RETRIES) {
+      videoRetryCountRef.current = attempt;
       if (blobUrl && blobUrl.startsWith('blob:')) blobCache.delete(media.id);
       setBlobUrl(null);
-      setReloadKey(k => k + 1);
-      console.warn('[MediaViewer] ошибка видео — одна повторная попытка загрузки');
+      console.warn(`[MediaViewer] видео не готово (код ${errCode}) — попытка ${attempt}/${MAX_VIDEO_RETRIES} через 5 с`);
+      setTimeout(() => setReloadKey(k => k + 1), VIDEO_RETRY_DELAY_MS);
       return;
     }
     setVideoError(true);
   };
+
 
   const renderVideo = () => {
     if (videoError) {

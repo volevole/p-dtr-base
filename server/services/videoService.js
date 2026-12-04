@@ -49,11 +49,18 @@ const ensureVideoCached = async (mediaFileId) => {
     return filePath;
   }
 
-  // Уже качаем этот файл? Все остальные запросы просто дождутся того же Promise
+  // Уже качаем этот файл? Все остальные запросы просто дождутся того же Promise.
+  // Проверка ВПЕРЕДИ удаления .part: иначе новый запрос сотрёт файл,
+  // который прямо сейчас качается, и rename в конце упадёт с ENOENT
   if (downloadInProgress.has(mediaFileId)) {
     console.log(`[VIDEO] ⏳ ${mediaFileId}: скачивание уже идёт, ждём`);
     return downloadInProgress.get(mediaFileId);
   }
+
+  // недокачанный остаток от сбойной загрузки не должен выдаваться за готовый файл
+  const tempPath = `${filePath}.part`;
+  if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+
 
   const task = (async () => {
     console.log(`[VIDEO] ⏱️ Кэш пуст, скачивание ${mediaFileId}${ext} через прокси...`);
@@ -61,20 +68,26 @@ const ensureVideoCached = async (mediaFileId) => {
 
     const yadiskUrl = row.public_url;
 
-    const proxyUrl = `${LOCAL_API}/api/curl-proxy-file?url=${encodeURIComponent(yadiskUrl)}&size=L`;
+    const proxyUrl = `${LOCAL_API}/api/curl-proxy-file?url=${encodeURIComponent(yadiskUrl)}`;
     const response = await fetch(proxyUrl);
     if (!response.ok) throw new Error(`Ошибка прокси: HTTP ${response.status}`);
 
-    const fileStream = fs.createWriteStream(filePath);
-    await new Promise((resolve, reject) => {
-      if (response.body && typeof response.body.getReader === 'function') {
-        Readable.fromWeb(response.body).pipe(fileStream);
-      } else {
-        response.body.pipe(fileStream);
-      }
-      fileStream.on('finish', resolve);
-      fileStream.on('error', reject);
-    });
+    const fileStream = fs.createWriteStream(tempPath);
+    try {
+      await new Promise((resolve, reject) => {
+        if (response.body && typeof response.body.getReader === 'function') {
+          Readable.fromWeb(response.body).pipe(fileStream);
+        } else {
+          response.body.pipe(fileStream);
+        }
+        fileStream.on('finish', resolve);
+        fileStream.on('error', reject);
+      });
+      fs.renameSync(tempPath, filePath); // готовый файл появляется атомарно
+    } catch (err) {
+      try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch {}
+      throw err;
+    }
 
     const durationSec = ((Date.now() - startTime) / 1000).toFixed(2);
     console.log(`[VIDEO] ✅ Скачано за ${durationSec} сек. Файл: ${mediaFileId}${ext}.`);
@@ -90,6 +103,13 @@ const ensureVideoCached = async (mediaFileId) => {
  */
 const streamVideo = (req, res, filePath) => {
   const stat = fs.statSync(filePath);
+  // Касание mtime: время последнего просмотра файла кэша.
+  // Чистка хранилища по нему находит файлы, которые давно не играли
+  try {
+    const now = new Date();
+    fs.utimesSync(filePath, now, now);
+  } catch { /* файл мог быть удалён параллельно — не критично */ }
+  
   const fileSize = stat.size;
   const ext = path.extname(filePath).toLowerCase();
   const contentType = CONTENT_TYPES[ext] || 'video/mp4';
@@ -98,8 +118,15 @@ const streamVideo = (req, res, filePath) => {
   if (range) {
     // Запрос куска файла: bytes=start-end — так работает перемотка
     const parts = range.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+    let start, end;
+    if (parts[0] === '') {
+      // суффиксный запрос bytes=-N — последние N байт
+      start = Math.max(0, fileSize - parseInt(parts[1], 10));
+      end = fileSize - 1;
+    } else {
+      start = parseInt(parts[0], 10);
+      end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+    }
     const chunkSize = end - start + 1;
 
     const stream = fs.createReadStream(filePath, { start, end });

@@ -233,11 +233,14 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
                 />
                 {main.file_type === 'video' && (
                   <div style={{
-                    position: 'absolute', top: '8px', left: '8px',
-                    background: 'rgba(0,0,0,0.65)', color: '#fff',
-                    padding: '2px 10px', borderRadius: '12px', fontSize: '12px'
+                    position: 'absolute', bottom: '4px', left: '4px',
+                    background: 'rgba(0,0,0,0.75)', color: '#fff',
+                    border: '1px solid rgba(255,255,255,0.6)',
+                    borderRadius: '4px', fontSize: '11px', padding: '1px 6px', lineHeight: 1.2
                   }}>
-                    🎬 Видео
+                    {fragmentsOf(main).length > 0
+                      ? `▶ ${fmtTime(fragmentsOf(main)[0].start_time)}`
+                      : '🎬 Видео'}
                   </div>
                 )}
               </div>
@@ -286,12 +289,14 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
                               style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
                             {m.file_type === 'video' && (
                               <div style={{
-                                position: 'absolute', top: '4px', left: '4px',
+                                position: 'absolute', bottom: '4px', left: '4px',
                                 background: 'rgba(0,0,0,0.75)', color: '#fff',
-                                border: '1.5px solid rgba(255,255,255,0.9)',
-                                borderRadius: '10px', fontSize: '12px', padding: '2px 8px', lineHeight: 1
+                                border: '1px solid rgba(255,255,255,0.6)',
+                                borderRadius: '4px', fontSize: '11px', padding: '1px 6px', lineHeight: 1.2
                               }}>
-                                🎬 Видео
+                                {fragmentsOf(m).length > 0
+                                  ? `▶ ${fmtTime(fragmentsOf(m)[0].start_time)}`
+                                  : '🎬 Видео'}
                               </div>
                             )}
                           </div>

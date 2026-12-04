@@ -17,6 +17,7 @@ const { requireAuth, requireRole } = require('./middleware/auth');
 // require('./services/telegramBot'); пока это не нужно, чтобы не тянуть лишние зависимости. Вернёмся к тлг позже
 const videoSeminarsRouter = require('./routes/video-seminars');
 const { ensureVideoCached } = require('./services/videoService');
+const { buildCleanupReport, deleteFiles } = require('./services/storageCleanup');
 
 
 // 2. Инициализация
@@ -2956,7 +2957,36 @@ app.put('/api/media/:mediaId/update-metadata', async (req, res) => {
 // Получение актуальной прямой ссылки
 // Обновленная и упрощенная функция getDirectLink (логи на английском, комментарии на русском) // ???
 async function getDirectLink(url) {
-  
+
+  // Ссылки вида cloud-api.yandex.net/v1/disk/resources?path=... — это эндпоинт метаданных,
+  // а не прямая ссылка (анонимно отдаёт ошибку). Превращаем её в настоящий download-href
+  // по пути файла — так же лечатся записи, созданные старым багованным импортом
+  if (url.includes('cloud-api.yandex.net')) {
+    try {
+      const urlObj = new URL(url);
+      const resPath = urlObj.searchParams.get('path');
+      if (resPath) {
+        const dlRes = await fetch(
+          `https://cloud-api.yandex.net/v1/disk/resources/download?path=${encodeURIComponent(resPath)}`,
+          {
+            headers: {
+              'Authorization': `OAuth ${process.env.YANDEX_TOKEN}`,
+              'Accept': 'application/json'
+            },
+            timeout: 10000
+          }
+        );
+        if (dlRes.ok) {
+          const data = await dlRes.json();
+          if (data.href) return data.href;
+        }
+      }
+    } catch (error) {
+      console.error('[DEBUG] cloud-api URL resolve failed:', error.message);
+    }
+    throw new Error('Не удалось получить прямую ссылку из cloud-api URL');
+  }
+
   // Если это НЕ публичная страница (yadi.sk), а прямая ссылка (downloader...)
   if (!url.includes('yadi.sk') && !url.includes('disk.yandex.ru')) {    
 
@@ -3361,7 +3391,7 @@ app.post('/api/refresh-links', async (req, res) => {
     
     for (const item of itemsToProcess) {
       try {
-        const publicUrl = item.publicUrl;
+        let publicUrl = item.publicUrl;
         const mediaId = item.id;
         const fileName = item.fileName || 'unknown';
         const fileType = item.fileType;
@@ -3376,6 +3406,42 @@ app.post('/api/refresh-links', async (req, res) => {
         
         const updates = {};
         const changes = [];
+
+        // Самолечение: public_url вида cloud-api.yandex.net/v1/disk/resources?path=...
+        // — это ссылка на метаданные, а не публичная ссылка. API отвергает её
+        // (getFreshPreviewUrl даёт 400, прокси стрима — 404). Разворачиваем в
+        // настоящий yadi.sk по пути из самой ссылки и сразу пишем в БД
+        if (publicUrl.includes('cloud-api.yandex.net/v1/disk/resources')) {
+          try {
+            const u = new URL(publicUrl);
+            const resPath = u.searchParams.get('path');
+            if (resPath) {
+              const metaRes = await fetch(
+                `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(resPath)}&fields=public_url`,
+                {
+                  headers: {
+                    'Authorization': `OAuth ${process.env.YANDEX_TOKEN}`,
+                    'Accept': 'application/json'
+                  },
+                  timeout: 10000
+                }
+              );
+              if (metaRes.ok) {
+                const meta = await metaRes.json();
+                if (meta.public_url) {
+                  console.log(`[REFRESH LINKS] 💊 public_url вылечен для ${fileName}: ${meta.public_url}`);
+                  publicUrl = meta.public_url;
+                  updates.public_url = meta.public_url;
+                  changes.push('public_url_fixed');
+                }
+              } else {
+                console.warn(`[REFRESH LINKS] Метаданные недоступны (${metaRes.status}) для ${fileName}`);
+              }
+            }
+          } catch (healError) {
+            console.warn(`[REFRESH LINKS] Не удалось вылечить public_url для ${fileName}: ${healError.message}`);
+          }
+        }
         
         // 1. Обновляем основную ссылку
         try {
@@ -3420,7 +3486,12 @@ app.post('/api/refresh-links', async (req, res) => {
             setClause.push(`thumbnail_updated_at = $${paramIndex++}`);
             values.push(updates.thumbnail_updated_at);
           }
-          
+
+          if (updates.public_url) {
+            setClause.push(`public_url = $${paramIndex++}`);
+            values.push(updates.public_url);
+          }
+
           setClause.push(`updated_at = NOW()`);
           values.push(mediaId);
           
@@ -3455,6 +3526,38 @@ app.post('/api/refresh-links', async (req, res) => {
   }
   // ВНИМАНИЕ: client.end() здесь не нужен — connectDB() возвращает общий пул,
   // его закрытие валит весь сервер (Cannot use a pool after calling end)
+});
+
+// ============================================
+// ЧИСТКА ХРАНИЛИЩА ВИДЕО
+// ============================================
+
+// GET /api/storage/cleanup-report — отчёт: сироты и мусор в storage/videos
+app.get('/api/storage/cleanup-report', async (req, res) => {
+  try {
+    const report = await buildCleanupReport();
+    res.json({ success: true, ...report });
+  } catch (error) {
+    console.error('[STORAGE CLEANUP] Ошибка отчёта:', error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/storage/cleanup-delete — удаление перечисленных файлов
+app.post('/api/storage/cleanup-delete', async (req, res) => {
+  try {
+    const { files } = req.body;
+    if (!Array.isArray(files) || files.length === 0) {
+      return res.status(400).json({ success: false, error: 'Требуется массив files' });
+    }
+    console.log(`[STORAGE CLEANUP] Удаление ${files.length} файлов...`);
+    const result = await deleteFiles(files);
+    console.log(`[STORAGE CLEANUP] Освобождено ${(result.freed / 1048576).toFixed(1)} МБ, удалено ${result.deleted.length}, ошибок ${result.failed.length}`);
+    res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('[STORAGE CLEANUP] Ошибка удаления:', error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
 });
 
 
@@ -3805,7 +3908,7 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
 // GET /api/media-connections/:id — получить связи медиафайла
     app.get('/api/media-connections/:id', async (req, res) => {
       const client = await connectDB();
-      const { id } = req.params;
+      const { id } = req.params;      
       
       try {
         // Динамически строим CASE для всех сущностей из SUPPORTED_ENTITIES
@@ -3820,12 +3923,16 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
             receptor: 'receptors',
             receptor_class: 'receptor_classes',
             tool: 'tools',
-            entry: 'entries',          // ← ключевое исправление
-            usefulness: 'usefulness'
+            entry: 'entries',          
+            usefulness: 'usefulness',
+            videocard: 'videoseminar_cards', // карточка видеоСеминара — имя таблицы не по шаблону `${entity}s`
+            user: 'users'          // ← была пропущена: без явной строки фолбэк дал бы ту же users, но лучше явно
           };
           
           const tableName = tableMap[entity] || `${entity}s`;
-          const nameField = entity === 'muscle' ? 'name_ru' : 'name';
+          const nameField = entity === 'muscle' ? 'name_ru'
+                : entity === 'videocard' ? 'title'
+                : 'name';
           return `WHEN em.entity_type = '${entity}' THEN (SELECT ${nameField} FROM ${tableName} WHERE id = em.entity_id)`;
         }).join(' ');
 
@@ -3845,7 +3952,7 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
         
         res.json({ success: true, data: result.rows });
       } catch (error) {
-        console.error('[ERROR] GET /api/media-connections/:id:', error.message);
+        console.error(`[ERROR] GET /api/media-connections/:id: `, error.message);
         res.status(500).json({ success: false, error: error.message });
       }
     });
@@ -4245,8 +4352,17 @@ app.post('/api/yandex/import/create', requireAuth, async (req, res) => {
         const errText = await pubRes.text();
         return res.status(500).json({ success: false, error: `Не удалось опубликовать файл: ${errText}` });
       }
-      const pubData = await pubRes.json();
-      publicUrl = pubData.href; // ссылка вида https://yadi.sk/...
+      // href в ответе publish — это ссылка на ресурс в API (cloud-api...), а НЕ публичная yadi.sk.
+      // Настоящую публичную ссылку перечитываем из метаданных после публикации
+      const meta2Res = await fetch(
+        `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(resourcePath)}&fields=public_url`,
+        { headers }
+      );
+      if (meta2Res.ok) {
+        const meta2 = await meta2Res.json();
+        publicUrl = meta2.public_url || null;
+      }
+      if (!publicUrl) console.warn('[YANDEX IMPORT] После публикации не удалось получить public_url');
     }
 
     // 3.5. Получаем временную прямую ссылку на скачивание — она пойдёт в file_url

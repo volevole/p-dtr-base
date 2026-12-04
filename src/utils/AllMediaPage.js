@@ -4,6 +4,7 @@ import MediaViewer from '../MediaViewer';
 import { getFileIcon, formatFileSize } from './mediaUtils';
 import API_URL, { config } from '../config/api';
 import { Link } from 'react-router-dom';
+import { getEntityRoute } from './appLogic';
 
 function AllMediaPage() {
   const [mediaFiles, setMediaFiles] = useState([]);
@@ -26,6 +27,10 @@ function AllMediaPage() {
   const [deletingTimer, setDeletingTimer] = useState({});  //состояние для хранения elapsed времени каждого удаляемого файла
   const [previewReport, setPreviewReport] = useState(null);
   const [checkingPreviews, setCheckingPreviews] = useState(false);
+  const [cleaningStorage, setCleaningStorage] = useState(false);
+  const [connectionsModal, setConnectionsModal] = useState(null);
+  // формат: { fileName, items: null | [...], error }
+
 
 
   const isCurlMode = config.YANDEX_DISK_MODE === 'curl';
@@ -332,6 +337,24 @@ function AllMediaPage() {
     }
   };
 
+  // Список сущностей, связанных с медиафайлом
+  const handleShowConnections = async (item) => {
+    if (!item.connection_count) return;
+    setConnectionsModal({ fileName: item.file_name, items: null });
+    try {
+      const res = await fetch(`${API_URL}/api/media-connections/${item.id}`);
+      const data = await res.json();
+      if (data.success) {
+        setConnectionsModal({ fileName: item.file_name, items: data.data || [] });
+      } else {
+        setConnectionsModal({ fileName: item.file_name, items: [], error: data.error || 'Ошибка сервера' });
+      }
+    } catch (error) {
+      setConnectionsModal({ fileName: item.file_name, items: [], error: error.message });
+    }
+  };
+
+
    const filteredMedia = mediaFiles.filter(item => {
     if (!filter) return true;
     const search = filter.toLowerCase();
@@ -423,6 +446,59 @@ function AllMediaPage() {
       setFindingOrphaned(false);
     }
   };
+
+  // Чистка storage/videos: сироты без записи в БД + недокачанные .part
+  const handleCleanupStorage = async () => {
+    setCleaningStorage(true);
+    try {
+      const repRes = await fetch(`${API_URL}/api/storage/cleanup-report`);
+      const report = await repRes.json();
+      if (!report.success) throw new Error(report.error);
+
+      const stale = report.stale || [];
+      if (report.orphans.length === 0 && stale.length === 0) {
+        showToast('Хранилище чисто — сирот и старьёвняка нет', 'success');
+        return;
+      }
+
+      const totalMb = ((report.totalSize + (report.staleSize || 0)) / 1048576).toFixed(1);
+      let list = report.orphans
+        .map(o => `• ${o.file} — ${(o.size / 1048576).toFixed(1)} МБ (${o.reason})`)
+        .join('\n');
+      if (stale.length > 0) {
+        list += `\n\nНе играли дольше ${14} дней (кэш, перекачается при просмотре):\n` +
+          stale.map(o => `• ${o.file} — ${(o.size / 1048576).toFixed(1)} МБ (${o.reason})`).join('\n');
+      }
+
+      if (!window.confirm(
+        `Найдено файлов: ${report.orphans.length + stale.length} (${totalMb} МБ)\n\n${list}\n\nУдалить их из хранилища?`
+      )) {
+        showToast('Чистка отменена', 'info');
+        return;
+      }
+
+      const delRes = await fetch(`${API_URL}/api/storage/cleanup-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: [...report.orphans.map(o => o.file), ...stale.map(o => o.file)] })
+      });
+
+      const delData = await delRes.json();
+      if (!delData.success) throw new Error(delData.error);
+
+      const freedMb = (delData.freed / 1048576).toFixed(1);
+      let msg = `Удалено файлов: ${delData.deleted.length}, освобождено ${freedMb} МБ`;
+      if (delData.failed.length > 0) {
+        msg += `\nНе удалось: ${delData.failed.map(f => f.file).join(', ')}`;
+      }
+      showToast(msg, delData.failed.length ? 'warning' : 'success');
+    } catch (error) {
+      showToast('Ошибка чистки: ' + error.message, 'error');
+    } finally {
+      setCleaningStorage(false);
+    }
+  };
+
 
   // Проверка: у каких изображений Я.Диск так и не сгенерировал превью
   // (эти файлы живут на фолбэке — отдаются целиком вместо миниатюры)
@@ -557,6 +633,17 @@ function AllMediaPage() {
         >
           {checkingPreviews ? 'Проверяю...' : '🔍 Проверить битые превью у Я.Диска'}
         </button>
+
+        {/* 🧹 НОВАЯ КНОПКА: чистка хранилища видео */}
+        <button 
+          onClick={handleCleanupStorage} 
+          disabled={cleaningStorage} 
+          style={buttonStyle('#9c27b0', cleaningStorage)}
+          title="Найти, показать и после подтверждения удалить файлы в storage/videos без записей в БД (сироты) и недокачанные остатки"
+        >
+          {cleaningStorage ? '⏳ Чистка...' : '🧹 Чистка хранилища'}
+        </button>
+
 
         {previewReport && (
           <div style={{ marginTop: '8px', fontSize: '13px', color: '#495057', whiteSpace: 'pre-line', textAlign: 'left' }}>
@@ -1004,15 +1091,16 @@ function AllMediaPage() {
                       gap: '4px'
                     }}>
                       {item.connection_count > 0 ? (
-                        <span 
+                                                <span 
                           style={{ 
                             color: '#28a745',
-                            cursor: 'help',
+                            cursor: item.connection_count ? 'pointer' : 'help',
                             display: 'flex',
                             alignItems: 'center',
                             gap: '3px'
                           }}
-                          title="Количество сущностей, связанных с этим медиафайлом"
+                          onClick={() => handleShowConnections(item)}
+                          title={item.connection_count ? 'Клик — показать список связанных сущностей' : 'Нет связей'}
                         >
                           🔗 {item.connection_count} 
                           <span style={{ color: '#888', fontSize: '9px' }}>
@@ -1119,6 +1207,70 @@ function AllMediaPage() {
           </div>
         </div>
       )}
+
+      {connectionsModal && (
+        <div 
+          onClick={() => setConnectionsModal(null)}
+          style={{ 
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            backgroundColor: 'rgba(0,0,0,0.5)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            zIndex: 10000
+          }}
+        >
+          <div 
+            onClick={(e) => e.stopPropagation()}
+            style={{ 
+              backgroundColor: 'white', borderRadius: '12px', padding: '20px',
+              maxWidth: '500px', width: '90%', maxHeight: '70vh', overflowY: 'auto',
+              boxShadow: '0 4px 20px rgba(0,0,0,0.3)'
+            }}
+          >
+            <div style={{ fontWeight: 'bold', marginBottom: '12px', fontSize: '15px' }}>
+              🔗 Связи файла: {connectionsModal.fileName}
+            </div>
+            
+            {connectionsModal.items === null ? (
+              <div style={{ color: '#888', padding: '10px 0' }}>⏳ Загрузка...</div>
+            ) : connectionsModal.error ? (
+              <div style={{ color: '#dc3545', padding: '10px 0' }}>Ошибка: {connectionsModal.error}</div>
+            ) : connectionsModal.items.length === 0 ? (
+              <div style={{ color: '#888', padding: '10px 0' }}>Связей не найдено</div>
+            ) : (
+              connectionsModal.items.map((c, i) => (
+                <div key={i} style={{ 
+                  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                  padding: '8px 4px', borderBottom: '1px solid #eee', fontSize: '14px'
+                }}>
+                  <span style={{ color: '#555' }}>{c.entity_type}</span>
+                  <a 
+                    href={getEntityRoute(c.entity_type, c.entity_id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ fontWeight: 'bold', textAlign: 'right', color: '#0066cc', textDecoration: 'none' }}
+                    onMouseOver={e => e.currentTarget.style.textDecoration = 'underline'}
+                    onMouseOut={e => e.currentTarget.style.textDecoration = 'none'}
+                  >
+                    {c.entity_name}
+                  </a>
+                </div>
+              ))
+            )}
+            
+            <button 
+              onClick={() => setConnectionsModal(null)}
+              style={{ 
+                marginTop: '14px', padding: '8px 20px', width: '100%',
+                backgroundColor: '#6c757d', color: 'white', border: 'none',
+                borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold'
+              }}
+            >
+              Закрыть
+            </button>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }

@@ -552,7 +552,10 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
         message += `\n\nНе удалось обновить:\n${failedFiles}`;
       }
       
-      alert(message);
+      // alert отложен: нативный диалог в один кадр с перерисовкой списка
+      // вызывает у React краш "removeChild on Node" — даём коммиту закончиться
+      setTimeout(() => alert(message), 100);
+
       
       addDebugMessage(`✅ Обновление ссылок завершено: ${successCount} файлов обновлено`);
       
