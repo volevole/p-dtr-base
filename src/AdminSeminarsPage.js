@@ -284,14 +284,14 @@ export default function AdminSeminarsPage() {
   };
 
 
-  // Переключение публичного доступа семинара
-  const handleTogglePublic = async (seminar, isPublic) => {
+  // Переключение флага «В продаже»
+  const handleToggleReadyForSale = async (seminar, ready) => {
     try {
       const res = await fetch(`${API_URL}/api/video/seminars/${seminar.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ is_public: isPublic })
+        body: JSON.stringify({ ready_for_sale: ready })
       });
       const data = await res.json();
       if (data.success) {
@@ -299,6 +299,67 @@ export default function AdminSeminarsPage() {
       }
     } catch (err) { alert(err.message); }
   };
+
+  // ── Публичные ссылки семинара: выпуск, список, отзыв ──
+  const [linksModal, setLinksModal] = useState(null);   // семинар, для которого открыта модалка
+  const [links, setLinks] = useState([]);               // выпущенные ссылки этого семинара
+  const [linkForm, setLinkForm] = useState({ expires_at: '', label: '' });
+  const [linkBusy, setLinkBusy] = useState(false);
+
+  const openLinksModal = async (seminar) => {
+    setLinksModal(seminar);
+    setLinkForm({ expires_at: '', label: '' });
+    try {
+      const res = await fetch(`${API_URL}/api/subscriptions/admin/seminar-links?seminar_id=${seminar.id}`, { credentials: 'include' });
+      const data = await res.json();
+      if (data.success) setLinks(data.data);
+    } catch (err) { alert(err.message); }
+  };
+
+  const copyText = (text) => {
+    navigator.clipboard.writeText(text)
+      .then(() => alert('Скопировано в буфер:\n\n' + text))
+      .catch(() => window.prompt('Скопируйте вручную:', text));
+  };
+
+  const handleCreateLink = async () => {
+    if (!linkForm.expires_at) { alert('Укажите дату окончания срока ссылки'); return; }
+    setLinkBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/api/subscriptions/admin/seminar-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          seminar_id: linksModal.id,
+          expires_at: linkForm.expires_at,   // input type=date даёт 'гггг-мм-дд' — формат принимает $3::date
+          label: linkForm.label
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setLinks([data.data, ...links]);
+        copyText(`${linksModal.title}\n\n${data.data.url}`);
+        setLinkForm({ expires_at: '', label: '' });
+      } else {
+        alert(data.error || 'Не удалось выпустить ссылку');
+      }
+    } catch (err) { alert(err.message); }
+    setLinkBusy(false);
+  };
+
+  const handleDeleteLink = async (link) => {
+    if (!window.confirm(`Отозвать ссылку${link.label ? ` «${link.label}»` : ''}? Перешедшие по ней увидят «Срок действия ссылки истёк».`)) return;
+    try {
+      const res = await fetch(`${API_URL}/api/subscriptions/admin/seminar-links/${link.id}`, {
+        method: 'DELETE',
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (data.success) setLinks(links.filter(l => l.id !== link.id));
+    } catch (err) { alert(err.message); }
+  };
+
 
 
 
@@ -558,32 +619,23 @@ export default function AdminSeminarsPage() {
                 )}
               </div>
               <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                {/* Публичный доступ: чекбокс + кнопка копирования ссылки для рассылки */}
+                {/* В продаже: только готовые семинары видны пользователям и продаются */}
                 <label onClick={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#495057', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={!!seminar.is_public}
-                    onChange={(e) => handleTogglePublic(seminar, e.target.checked)}
+                    checked={!!seminar.ready_for_sale}
+                    onChange={(e) => handleToggleReadyForSale(seminar, e.target.checked)}
                   />
-                  Публичный
+                  В продаже
                 </label>
-                {seminar.is_public && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                                            // Приложение живёт под basename /larchik — публичная ссылка должна его содержать
-                      const base = process.env.PUBLIC_URL || '/larchik';
-                      const link = `${window.location.origin}${base}/seminar/public/${seminar.id}`;
-                      const text = `${seminar.title}\n${link}`;
-                      navigator.clipboard.writeText(text)
-                        .then(() => alert('Скопировано в буфер:\n\n' + text))
-                        .catch(() => window.prompt('Скопируйте вручную:', text));
-                    }}
-                    style={{ background: 'none', border: '1px solid #90caf9', color: '#007bff', borderRadius: '4px', fontSize: '12px', padding: '2px 8px', cursor: 'pointer' }}
-                  >
-                    🔗 Ссылка
-                  </button>
-                )}
+                <button
+                  onClick={(e) => { e.stopPropagation(); openLinksModal(seminar); }}
+                  title="Выпустить публичные ссылки с ограниченным сроком"
+                  style={{ background: 'none', border: '1px solid #90caf9', color: '#007bff', borderRadius: '4px', fontSize: '12px', padding: '2px 8px', cursor: 'pointer' }}
+                >
+                  🔗 Ссылки
+                </button>
+
                 <button onClick={(e) => { e.stopPropagation(); openEditForm('seminar', seminar); }} style={{ background: 'none', border: 'none', color: '#007bff', cursor: 'pointer' }}>
                   <FaEdit />
                 </button>
@@ -887,6 +939,77 @@ export default function AdminSeminarsPage() {
             <div style={{ display: 'flex', gap: '10px' }}>
               <button onClick={handleSaveEdit} style={{ padding: '8px 16px', backgroundColor: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Сохранить</button>
               <button onClick={() => setEditing(null)} style={{ padding: '8px 16px', backgroundColor: 'transparent', color: '#dc3545', border: '1px solid #dc3545', borderRadius: '4px', cursor: 'pointer' }}>Отмена</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка публичных ссылок семинара */}
+      {linksModal && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+             onClick={() => setLinksModal(null)}>
+          <div style={{ backgroundColor: '#fff', borderRadius: '10px', padding: '20px', width: '560px', maxWidth: '95vw', maxHeight: '85vh', overflowY: 'auto' }}
+               onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 12px' }}>🔗 Публичные ссылки — «{linksModal.title}»</h3>
+
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '6px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div>
+                <div style={{ fontSize: '12px', color: '#495057', marginBottom: '2px' }}>Действует до</div>
+                <input type="date" value={linkForm.expires_at}
+                  onChange={(e) => setLinkForm({ ...linkForm, expires_at: e.target.value })}
+                  style={{ padding: '6px', border: '1px solid #ced4da', borderRadius: '4px' }} />
+              </div>
+              <div style={{ flex: 1, minWidth: '150px' }}>
+                <div style={{ fontSize: '12px', color: '#495057', marginBottom: '2px' }}>Метка (для кого)</div>
+                <input type="text" value={linkForm.label} placeholder="ТГ-канал, рассылка…"
+                  onChange={(e) => setLinkForm({ ...linkForm, label: e.target.value })}
+                  style={{ width: '100%', padding: '6px', border: '1px solid #ced4da', borderRadius: '4px' }} />
+              </div>
+              <button onClick={handleCreateLink} disabled={linkBusy}
+                style={{ padding: '7px 14px', background: linkBusy ? '#a0c4e8' : '#007bff', color: '#fff', border: 'none', borderRadius: '4px', cursor: linkBusy ? 'default' : 'pointer' }}>
+                Выпустить
+              </button>
+            </div>
+
+            {links.length === 0 ? (
+              <div style={{ color: '#6c757d', fontSize: '13px', marginTop: '10px' }}>Ссылок ещё нет. Укажите срок и нажмите «Выпустить».</div>
+            ) : (
+              <div style={{ marginTop: '12px' }}>
+                {links.map(l => {
+                  const expired = new Date(l.expires_at) < new Date();
+                  return (
+                    <div key={l.id} style={{
+                      border: '1px solid #e9ecef', borderRadius: '6px', padding: '8px 10px',
+                      marginBottom: '8px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap'
+                    }}>
+                      <div style={{ flex: 1, minWidth: '200px' }}>
+                        <div style={{ fontSize: '13px' }}>
+                          <b>{l.label || 'Без метки'}</b>
+                          <span style={{ color: expired ? '#dc3545' : '#198754', marginLeft: '8px', fontSize: '12px' }}>
+                            {expired ? 'истекла' : 'активна'} до {new Date(l.expires_at).toLocaleDateString('ru-RU')}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#6c757d', wordBreak: 'break-all' }}>{l.url || l.id}</div>
+                      </div>
+                      <button onClick={() => copyText(l.url || `${window.location.origin}${process.env.PUBLIC_URL || '/larchik'}/seminar/public/l/${l.id}`)}
+                        style={{ padding: '4px 10px', background: '#e9ecef', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '12px' }}>
+                        Копировать
+                      </button>
+                      <button onClick={() => handleDeleteLink(l)}
+                        style={{ padding: '4px 10px', background: '#f8d7da', color: '#842029', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '12px' }}>
+                        Отозвать
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div style={{ textAlign: 'right', marginTop: '12px' }}>
+              <button onClick={() => setLinksModal(null)}
+                style={{ padding: '6px 16px', border: '1px solid #ced4da', background: '#fff', borderRadius: '4px', cursor: 'pointer' }}>
+                Закрыть
+              </button>
             </div>
           </div>
         </div>

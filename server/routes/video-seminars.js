@@ -7,6 +7,7 @@ const { execFile } = require('child_process');
 const { connectDB } = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { ensureVideoCached, streamVideo, STORAGE_DIR } = require('../services/videoService');
+const { hasSeminarAccess } = require('./subscriptions');
 
 const THUMBS_DIR = path.join(__dirname, '..', 'storage', 'thumbs');
 if (!fs.existsSync(THUMBS_DIR)) fs.mkdirSync(THUMBS_DIR, { recursive: true });
@@ -16,6 +17,72 @@ for (const level of ['log', 'warn', 'error']) {
   const orig = console[level].bind(console);
   console[level] = (...args) => orig(`[${new Date().toLocaleTimeString('ru-RU')}]`, ...args);
 }
+
+// Сборка фида семинара: семинар → разделы → карточки → медиа → фрагменты.
+// Общая для роутов «для вошедших» и «по публичной ссылке»
+const buildFeedData = async (client, seminarId) => {
+  const seminarRes = await client.query(
+    'SELECT * FROM videoseminar_seminars WHERE id = $1',
+    [seminarId]
+  );
+  if (seminarRes.rows.length === 0) return null;
+
+  const sectionsRes = await client.query(
+    'SELECT * FROM videoseminar_sections WHERE seminar_id = $1 ORDER BY order_index ASC, created_at ASC',
+    [seminarId]
+  );
+  const sections = sectionsRes.rows;
+
+  const cardIds = [];
+  const cardsBySection = {};
+  if (sections.length > 0) {
+    const cardsRes = await client.query(
+      `SELECT * FROM videoseminar_cards WHERE section_id = ANY($1)
+       ORDER BY order_index ASC, created_at ASC`,
+      [sections.map(s => s.id)]
+    );
+    for (const c of cardsRes.rows) {
+      cardIds.push(c.id);
+      (cardsBySection[c.section_id] = cardsBySection[c.section_id] || []).push(c);
+    }
+  }
+
+  const mediaByCard = {};
+  const fragsByCard = {};
+  if (cardIds.length > 0) {
+    const mediaRes = await client.query(
+      `SELECT m.*, em.entity_id AS card_id, em.display_order
+       FROM entity_media em
+       JOIN media_files m ON m.id = em.media_file_id
+       WHERE em.entity_type = 'videocard' AND em.entity_id = ANY($1)
+       ORDER BY em.display_order NULLS LAST, m.created_at ASC`,
+      [cardIds]
+    );
+    for (const m of mediaRes.rows) {
+      (mediaByCard[m.card_id] = mediaByCard[m.card_id] || []).push(m);
+    }
+    const fragRes = await client.query(
+      'SELECT * FROM videoseminar_video_fragments WHERE card_id = ANY($1)',
+      [cardIds]
+    );
+    for (const f of fragRes.rows) {
+      (fragsByCard[f.card_id] = fragsByCard[f.card_id] || []).push(f);
+    }
+  }
+
+  return {
+    seminar: seminarRes.rows[0],
+    sections: sections.map(sec => ({
+      ...sec,
+      cards: (cardsBySection[sec.id] || []).map(c => ({
+        ...c,
+        media: mediaByCard[c.id] || [],
+        fragments: fragsByCard[c.id] || []
+      }))
+    }))
+  };
+};
+
 
 
 // GET /api/video/thumb/:fragmentId/:time — кадр видео (из кэша или генерация)
@@ -172,16 +239,16 @@ router.delete('/seminars/:id', requireAuth, async (req, res) => {
 // PUT /api/video/seminars/:id — обновить семинар.
 // COALESCE: обновляются только переданные поля — правка названия не стирает описание и наоборот
 router.put('/seminars/:id', requireAuth, async (req, res) => {
-  const { title, description, is_public } = req.body;
+  const { title, description, ready_for_sale } = req.body;
   const client = await connectDB();
   try {
     const result = await client.query(
       `UPDATE videoseminar_seminars
        SET title = COALESCE($1, title),
            description = COALESCE($2, description),
-           is_public = COALESCE($3, is_public)
-       WHERE id = $4 RETURNING *`,
-      [title ?? null, description ?? null, is_public ?? null, req.params.id]
+            ready_for_sale = COALESCE($3, ready_for_sale)
+         WHERE id = $4 RETURNING *`,
+      [title ?? null, description ?? null, ready_for_sale ?? null, req.params.id]
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
@@ -651,7 +718,7 @@ router.post('/sections/:id/move', requireAuth, async (req, res) => {
 });
 
 // POST /api/video/seminars/:id/copy — копия семинара со всеми разделами, карточками и фрагментами.
-// Копия создаётся НЕ публичной (is_public = false) — публичность включается вручную
+// Копия создаётся НЕ в продаже (ready_for_sale = false) — в продажу включается вручную
 router.post('/seminars/:id/copy', requireAuth, async (req, res) => {
   const client = await connectDB();
   try {
@@ -660,8 +727,8 @@ router.post('/seminars/:id/copy', requireAuth, async (req, res) => {
     if (src.rowCount === 0) { await client.query('ROLLBACK'); return res.status(404).json({ success: false, error: 'Семинар не найден' }); }
     const seminar = src.rows[0];
     const newSem = await client.query(
-      `INSERT INTO videoseminar_seminars (title, description, is_public)
-       VALUES ($1, $2, false) RETURNING *`,
+      `INSERT INTO videoseminar_seminars (title, description, ready_for_sale)
+         VALUES ($1, $2, false) RETURNING *`,
       [`${seminar.title} (копия)`, seminar.description]
     );
     const sections = await client.query(
@@ -686,6 +753,7 @@ router.post('/seminars/:id/copy', requireAuth, async (req, res) => {
 router.get('/seminars/view', requireAuth, async (req, res) => {
   const client = await connectDB();
   try {
+    const isAdmin = req.user.roles.includes('admin');
     const result = await client.query(
       `SELECT s.*,
         (SELECT COUNT(*) FROM videoseminar_sections sec WHERE sec.seminar_id = s.id) AS section_count,
@@ -695,9 +763,17 @@ router.get('/seminars/view', requireAuth, async (req, res) => {
           WHERE em.entity_type = 'videocard' AND em.entity_id IN (
             SELECT c.id FROM videoseminar_cards c
             WHERE c.section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = s.id)
-          )) AS media_count
+          )) AS media_count,
+        ($2 OR EXISTS (
+          SELECT 1 FROM subscriptions_user us
+          WHERE us.user_id = $1 AND us.seminar_id = s.id
+            AND us.plan_code IN ('seminar','seminar_demo')
+            AND (us.expires_at IS NULL OR us.expires_at > now())
+        )) AS has_access
        FROM videoseminar_seminars s
-       ORDER BY s.created_at DESC`
+       WHERE ($2 OR s.ready_for_sale)
+       ORDER BY s.created_at DESC`,
+      [req.user.id, isAdmin]
     );
     res.json({ success: true, data: result.rows });
   } catch (error) {
@@ -705,180 +781,57 @@ router.get('/seminars/view', requireAuth, async (req, res) => {
   }
 });
 
-// GET /api/video/seminars/:id/feed — весь скелет семинара одним ответом:
-// семинар → разделы → карточки → медиа (с display_order) → фрагменты
+
+// GET /api/video/seminars/:id/feed — фид семинара для вошедших.
+// Доступ — по подписке (seminar или seminar_demo); админ видит всё.
 router.get('/seminars/:id/feed', requireAuth, async (req, res) => {
-  // Кривой id не сравниваем с UUID — сразу 404, иначе Postgres даёт 500
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
     return res.status(404).json({ success: false, error: 'Семинар не найден или недоступен' });
   }
   const client = await connectDB();
   try {
-    const seminarRes = await client.query(
-      'SELECT * FROM videoseminar_seminars WHERE id = $1',
-      [req.params.id]
-    );
-
-    if (seminarRes.rows.length === 0) {
+    const isAdmin = req.user.roles.includes('admin');
+    const allowed = isAdmin || await hasSeminarAccess(client, req.user.id, req.params.id);
+    if (!allowed) {
+      return res.status(403).json({ success: false, error: 'needs_subscription' });
+    }
+    const data = await buildFeedData(client, req.params.id);
+    if (!data || (!isAdmin && !data.seminar.ready_for_sale)) {
+      // Семинар снят с продажи (или ещё не готов) — для покупателя его не существует
       return res.status(404).json({ success: false, error: 'Семинар не найден' });
     }
-
-    const sectionsRes = await client.query(
-      'SELECT * FROM videoseminar_sections WHERE seminar_id = $1 ORDER BY order_index ASC, created_at ASC',
-      [req.params.id]
-    );
-    const sections = sectionsRes.rows;
-
-    const cardIds = [];
-    const cardsBySection = {};
-    if (sections.length > 0) {
-      const cardsRes = await client.query(
-        `SELECT * FROM videoseminar_cards WHERE section_id = ANY($1)
-         ORDER BY order_index ASC, created_at ASC`,
-        [sections.map(s => s.id)]
-      );
-      for (const c of cardsRes.rows) {
-        cardIds.push(c.id);
-        (cardsBySection[c.section_id] = cardsBySection[c.section_id] || []).push(c);
-      }
-    }
-
-    const mediaByCard = {};
-    const fragsByCard = {};
-    if (cardIds.length > 0) {
-      const mediaRes = await client.query(
-        `SELECT m.*, em.entity_id AS card_id, em.display_order
-         FROM entity_media em
-         JOIN media_files m ON m.id = em.media_file_id
-         WHERE em.entity_type = 'videocard' AND em.entity_id = ANY($1)
-         ORDER BY em.display_order NULLS LAST, m.created_at ASC`,
-        [cardIds]
-      );
-      for (const m of mediaRes.rows) {
-        (mediaByCard[m.card_id] = mediaByCard[m.card_id] || []).push(m);
-      }
-      const fragRes = await client.query(
-        'SELECT * FROM videoseminar_video_fragments WHERE card_id = ANY($1)',
-        [cardIds]
-      );
-      for (const f of fragRes.rows) {
-        (fragsByCard[f.card_id] = fragsByCard[f.card_id] || []).push(f);
-      }
-    }
-
-    const data = {
-      seminar: seminarRes.rows[0],
-      sections: sections.map(sec => ({
-        ...sec,
-        cards: (cardsBySection[sec.id] || []).map(c => ({
-          ...c,
-          media: mediaByCard[c.id] || [],
-          fragments: fragsByCard[c.id] || []
-        }))
-      }))
-    };
     res.json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
-// GET /api/video/public/list — публичные семинары (без логина)
-router.get('/public/list', async (req, res) => {
-  const client = await connectDB();
-  try {
-    const result = await client.query(
-      `SELECT s.*,
-        (SELECT COUNT(*) FROM videoseminar_sections sec WHERE sec.seminar_id = s.id) AS section_count,
-        (SELECT COUNT(*) FROM videoseminar_cards c
-          WHERE c.section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = s.id)) AS card_count,
-        (SELECT COUNT(*) FROM entity_media em
-          WHERE em.entity_type = 'videocard' AND em.entity_id IN (
-            SELECT c.id FROM videoseminar_cards c
-            WHERE c.section_id IN (SELECT id FROM videoseminar_sections WHERE seminar_id = s.id)
-          )) AS media_count
-       FROM videoseminar_seminars s
-       WHERE s.is_public = TRUE
-       ORDER BY s.created_at DESC`
-    );
-    res.json({ success: true, data: result.rows });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
 
-// GET /api/video/public/seminars/:id/feed — фид публичного семинара (без логина).
-// Отдаёт только семинары с is_public = TRUE — остальной контент Ларчика недоступен.
-router.get('/public/seminars/:id/feed', async (req, res) => {
-  // Кривой id (обрезанный, изменённый) не сравниваем с UUID — сразу 404, иначе Postgres даёт 500
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
-    return res.status(404).json({ success: false, error: 'Семинар не найден или недоступен' });
+
+// GET /api/video/public/link/:linkId/feed — фид семинара по выпущенной ссылке.
+// Срок проверяется по БД — дату из query-параметра не верим, она только для показа.
+router.get('/public/link/:linkId/feed', async (req, res) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.linkId)) {
+    return res.status(404).json({ success: false, error: 'Ссылка не найдена' });
   }
   const client = await connectDB();
   try {
-    const seminarRes = await client.query(
-      'SELECT * FROM videoseminar_seminars WHERE id = $1 AND is_public = TRUE',
-      [req.params.id]
+    const linkRes = await client.query(
+      'SELECT seminar_id, expires_at FROM subscriptions_seminar_links WHERE id = $1',
+      [req.params.linkId]
     );
-
-    if (seminarRes.rows.length === 0) {
-      return res.status(404).json({ success: false, error: 'Семинар не найден или недоступен' });
+    if (linkRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Ссылка не найдена' });
     }
-
-    const sectionsRes = await client.query(
-      'SELECT * FROM videoseminar_sections WHERE seminar_id = $1 ORDER BY order_index ASC, created_at ASC',
-      [req.params.id]
-    );
-    const sections = sectionsRes.rows;
-
-    const cardIds = [];
-    const cardsBySection = {};
-    if (sections.length > 0) {
-      const cardsRes = await client.query(
-        `SELECT * FROM videoseminar_cards WHERE section_id = ANY($1)
-         ORDER BY order_index ASC, created_at ASC`,
-        [sections.map(s => s.id)]
-      );
-      for (const c of cardsRes.rows) {
-        cardIds.push(c.id);
-        (cardsBySection[c.section_id] = cardsBySection[c.section_id] || []).push(c);
-      }
+    if (new Date(linkRes.rows[0].expires_at) < new Date()) {
+      return res.status(410).json({ success: false, error: 'Срок действия ссылки истёк' });
     }
-
-    const mediaByCard = {};
-    const fragsByCard = {};
-    if (cardIds.length > 0) {
-      const mediaRes = await client.query(
-        `SELECT m.*, em.entity_id AS card_id, em.display_order
-         FROM entity_media em
-         JOIN media_files m ON m.id = em.media_file_id
-         WHERE em.entity_type = 'videocard' AND em.entity_id = ANY($1)
-         ORDER BY em.display_order NULLS LAST, m.created_at ASC`,
-        [cardIds]
-      );
-      for (const m of mediaRes.rows) {
-        (mediaByCard[m.card_id] = mediaByCard[m.card_id] || []).push(m);
-      }
-      const fragRes = await client.query(
-        'SELECT * FROM videoseminar_video_fragments WHERE card_id = ANY($1)',
-        [cardIds]
-      );
-      for (const f of fragRes.rows) {
-        (fragsByCard[f.card_id] = fragsByCard[f.card_id] || []).push(f);
-      }
+    const data = await buildFeedData(client, linkRes.rows[0].seminar_id);
+    if (!data || !data.seminar.ready_for_sale) {
+      // Ссылка формально жива, но семинар сняли с продажи — отвечаем как для истёкшей,
+      // чтобы не раскрывать существование семинара
+      return res.status(410).json({ success: false, error: 'Срок действия ссылки истёк' });
     }
-
-    const data = {
-      seminar: seminarRes.rows[0],
-      sections: sections.map(sec => ({
-        ...sec,
-        cards: (cardsBySection[sec.id] || []).map(c => ({
-          ...c,
-          media: mediaByCard[c.id] || [],
-          fragments: fragsByCard[c.id] || []
-        }))
-      }))
-    };
     res.json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

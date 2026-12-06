@@ -246,7 +246,6 @@ function App() {
             </RoleRoute>
           } />            
 
-          <Route path="/all-media" element={<AllMediaPage />} />	
           <Route path="/all-media" element={
               <RoleRoute allowedRoles={ADMIN_PDTR_ROLES}>
                 <AllMediaPage />
@@ -277,15 +276,15 @@ function App() {
               <VideoSeminarCardEditPage />
             </RoleRoute>
           } />
-
-          <Route path="/seminars" element={<SeminarsViewPage mode="app" />} />
+          
           <Route path="/seminars/:id" element={<SeminarsViewPage mode="app" />} />
+          <Route path="/seminars" element={<SeminarsViewPage mode="app" />} />
 
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
 
-        {/* Публичная витрина семинара — без сайдбара и без логина */}
-        <Route path="/seminar/public/:id" element={<SeminarsViewPage mode="public" />} />
+        {/* Публичная витрина семинара по выпущенной ссылке — без сайдбара и без логина */}
+        <Route path="/seminar/public/l/:id" element={<SeminarsViewPage mode="public" />} />
       </Routes>
 
     </div>

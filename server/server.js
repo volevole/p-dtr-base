@@ -18,6 +18,7 @@ const { requireAuth, requireRole } = require('./middleware/auth');
 const videoSeminarsRouter = require('./routes/video-seminars');
 const { ensureVideoCached } = require('./services/videoService');
 const { buildCleanupReport, deleteFiles } = require('./services/storageCleanup');
+const subscriptionsRoutes = require('./routes/subscriptions');
 
 
 // 2. Инициализация
@@ -110,6 +111,7 @@ app.use('/api/appt', appointmentsSpecializationsRouter);
 app.use('/api/appt', appointmentsServicesRouter);
 app.use('/api/appt/schedule', appointmentsScheduleRouter);
 app.use('/api/video', videoSeminarsRouter);
+app.use('/api/subscriptions', subscriptionsRoutes);
 
 // ========== МЫШЦЫ ==========
 

@@ -1,8 +1,8 @@
 // SeminarsViewPage.js — витрина видео-семинаров для конечного пользователя.
 // mode="app" — внутри Ларчика (сайдбар, список всех семинаров);
-// mode="public" — публичная ссылка без логина (один семинар, только is_public).
+// mode="public" — публичный просмотр по выпущенной ссылке (срок проверяет сервер).
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import API_URL from './config/api';
 import MediaViewer from './MediaViewer';
 
@@ -346,29 +346,49 @@ export default function SeminarsViewPage({ mode = 'app' }) {
   const scrollRef = useRef(null);
   const sectionRefs = useRef({});
   const isProgrammaticScroll = useRef(false);
+  const [searchParams] = useSearchParams();
+  const linkExpiration = searchParams.get('expiration'); // 'дд-мм-гггг' из тела ссылки
+  const [requestSent, setRequestSent] = useState(false);
+
 
   // загрузка списка или фида в зависимости от режима
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
+      // Сброс прошлого состояния: компонент живёт и на /seminars, и на /seminars/:id,
+      // без сброса экран покупки «прилипает» и не даёт вернуться к списку
+      setLoadError(null);
+      setFeed(null);
+      setRequestSent(false);
       try {
+
         if (mode === 'public') {
-          if (!id) return;
-          const res = await fetch(`${API_URL}/api/video/public/seminars/${id}/feed`);
+          if (!id) return;          
+          const res = await fetch(`${API_URL}/api/video/public/link/${id}/feed`);
           const data = await res.json();
           if (!cancelled) {
             if (data.success) setFeed(data.data);
-            else setLoadError(true); // 404 на кривой/непубличный id
+            // 410 — ссылка выпущена, но срок вышел; остальное — кривая/удалённая ссылка
+            else setLoadError(res.status === 410 ? 'expired' : true);
           }
         } else if (id) {
           const res = await fetch(`${API_URL}/api/video/seminars/${id}/feed`, { credentials: 'include' });
+          if (res.status === 401) {
+            if (!cancelled) setLoadError('auth');
+            return;
+          }
           const data = await res.json();
           if (!cancelled) {
             if (data.success) setFeed(data.data);
+            else if (res.status === 403) setLoadError('needs_subscription');
             else setLoadError(true);
           }
         } else {
           const res = await fetch(`${API_URL}/api/video/seminars/view`, { credentials: 'include' });
+          if (res.status === 401) {
+            if (!cancelled) setLoadError('auth');
+            return;
+          }
           const data = await res.json();
           if (!cancelled && data.success) setSeminars(data.data);
         }
@@ -428,6 +448,70 @@ export default function SeminarsViewPage({ mode = 'app' }) {
   };
 
 
+  // Сессия истекла — просим перелогиниться, как на сетке приёмов
+  if (loadError === 'auth') {
+    return (
+      <div style={{ padding: '50px', textAlign: 'center' }}>
+        <div style={{ fontSize: '42px', marginBottom: '15px' }}>🔑</div>
+        <h2 style={{ marginBottom: '10px' }}>Нужно войти заново</h2>
+        <div style={{ color: '#6c757d', marginBottom: '20px' }}>
+          Сессия истекла. Войдите, чтобы продолжить.
+        </div>
+        <button onClick={() => navigate('/login')}
+          style={{ padding: '10px 24px', background: '#007bff', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '15px' }}>
+          Войти
+        </button>
+      </div>
+    );
+  }
+
+  // Экран покупки: семинар существует, но доступа нет
+  if (loadError === 'needs_subscription') {
+    return (
+      <div style={{ padding: '50px', textAlign: 'center', maxWidth: '480px', margin: '0 auto' }}>
+        <div style={{ fontSize: '42px', marginBottom: '15px' }}>🔒</div>
+        <h2 style={{ marginBottom: '10px' }}>Семинар доступен по подписке</h2>
+        <div style={{ color: '#495057', marginBottom: '8px', fontSize: '15px' }}>
+          Подписка на семинар — <b>256 ₽</b>, бессрочно.
+        </div>
+        <div style={{ color: '#6c757d', marginBottom: '20px', fontSize: '14px' }}>
+          {requestSent
+            ? 'Заявка отправлена. Администратор активирует подписку и вы получите доступ.'
+            : 'Оставьте заявку — администратор подтвердит оплату и откроет доступ.'}
+        </div>
+        {!requestSent && (
+          <button
+            onClick={async () => {
+              try {
+                 const res = await fetch(`${API_URL}/api/subscriptions/requests`, {
+                  method: 'POST',
+                  credentials: 'include',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ plan_code: 'seminar', seminar_id: id })
+                });
+                if (res.ok) setRequestSent(true);
+              } catch (e) { console.error('[SeminarsView] request error:', e); }
+            }}
+            style={{
+              padding: '10px 24px', background: '#007bff', color: '#fff',
+              border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '15px'
+            }}
+          >
+            Запросить подписку
+          </button>
+        )}
+        <div style={{ marginTop: '15px' }}>
+          <button onClick={handleBack} style={{
+            padding: '6px 14px', background: 'none', color: '#007bff',
+            border: 'none', cursor: 'pointer', fontSize: '14px'
+          }}>
+            ← К списку семинаров
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // ===== Список семинаров (только mode="app") =====
   if (mode === 'app' && !feed) {
     return (
@@ -449,7 +533,9 @@ export default function SeminarsViewPage({ mode = 'app' }) {
               onMouseEnter={e => e.currentTarget.style.borderColor = '#90caf9'}
               onMouseLeave={e => e.currentTarget.style.borderColor = '#e9ecef'}
             >
-              <h3 style={{ margin: '0 0 6px', color: '#007bff' }}>{s.title}</h3>
+              <h3 style={{ margin: '0 0 6px', color: '#007bff' }}>
+                {s.title} {s.has_access === false && <span title="Требуется подписка">🔒</span>}
+              </h3>
               {s.description && (
                 <div style={{ color: '#495057', fontSize: '14px', marginBottom: '8px' }}>{s.description}</div>
               )}
@@ -478,6 +564,18 @@ export default function SeminarsViewPage({ mode = 'app' }) {
   }
 
     // ===== Просмотр семинара (оба режима) =====
+  if (loadError === 'expired') {
+    // Ссылка была выпущена, но срок её действия истёк — отдельный экран
+    return (
+      <div style={{ padding: '50px', textAlign: 'center' }}>
+        <div style={{ fontSize: '42px', marginBottom: '15px' }}>⏰</div>
+        <h2 style={{ marginBottom: '10px' }}>Срок действия ссылки истёк</h2>
+        <div style={{ color: '#6c757d' }}>
+          Обратитесь к организатору семинара за новой ссылкой.
+        </div>
+      </div>
+    );
+  }
   if (loadError) {
     // НеFOUND: кривая ссылка, снятая публикация или ошибка сети — честный экран вместо «Загрузка...»
     return (
@@ -498,6 +596,8 @@ export default function SeminarsViewPage({ mode = 'app' }) {
       </div>
     );
   }
+
+
   if (!feed) return <div style={{ padding: '50px', textAlign: 'center' }}>Загрузка...</div>;
 
 
@@ -546,6 +646,14 @@ export default function SeminarsViewPage({ mode = 'app' }) {
       {/* Скроллируемая лента карточек */}
       <div ref={scrollRef} onScroll={handleScroll}
         style={{ flex: 1, overflowY: 'auto', padding: '15px', backgroundColor: '#f8f9fa' }}>
+        {mode === 'public' && linkExpiration && (
+          <div style={{
+            padding: '8px 12px', backgroundColor: '#fff3cd', border: '1px solid #ffe08a',
+            borderRadius: '6px', marginBottom: '15px', fontSize: '14px', color: '#664d03'
+          }}>
+            📅 Семинар доступен по ссылке до {linkExpiration.split('-').reverse().join('.')}
+          </div>
+        )}
         {seminar.description && (
           <div style={{ color: '#495057', fontSize: '14px', marginBottom: '15px' }}>{seminar.description}</div>
         )}
@@ -574,9 +682,30 @@ export default function SeminarsViewPage({ mode = 'app' }) {
             ))}
           </div>
         ))}
+
+        {mode === 'public' && (
+          <div style={{
+            marginTop: '20px', padding: '20px', backgroundColor: '#e7f1ff',
+            border: '1px solid #b6d4fe', borderRadius: '10px', textAlign: 'center'
+          }}>
+            <div style={{ fontWeight: 'bold', marginBottom: '8px' }}>
+              Понравился семинар?
+            </div>
+            <div style={{ fontSize: '14px', color: '#495057', marginBottom: '12px' }}>
+              Зарегистрируйтесь — и смотрите его из Ларчика, с доступом к приёмам и клиентской базе.
+            </div>
+            <button onClick={() => navigate('/register')} style={{
+              padding: '10px 24px', background: '#007bff', color: '#fff',
+              border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '15px'
+            }}>
+              Зарегистрироваться
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Оверлеи */}
+
       {viewingMedia && viewingMedia.media.file_type === 'video' && (
         <FragmentPlayer
           media={viewingMedia.media}
