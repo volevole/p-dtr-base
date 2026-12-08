@@ -5,6 +5,8 @@ import API_URL from './config/api';
 import { useAuth } from './context/AuthContext';
 import { formatPhone } from './utils/formatPhone';
 import ButtonWithTooltip from './components/ButtonWithTooltip';
+import { SUBSCRIPTION_PLANS } from './utils/appLogic';
+
 
 const ALL_ROLES = [
   { value: 'admin', label: 'Администратор' },
@@ -28,6 +30,7 @@ export default function AdminUsersPage() {
   // Состояние для модалки управления
   const [selectedUser, setSelectedUser] = useState(null);
   const [userRoles, setUserRoles] = useState([]);
+  const [approveMode, setApproveMode] = useState(false);
   const [openMenuId, setOpenMenuId] = useState(null);
 
   // -- отчёт об активности пользователя
@@ -35,25 +38,65 @@ export default function AdminUsersPage() {
   const [activityData, setActivityData] = useState(null);
   const [activityLoading, setActivityLoading] = useState(false);
 
+  // -- подписки: заявки и выданные
+  const [subRequests, setSubRequests] = useState([]);
+  const [subsList, setSubsList] = useState([]);
+
   const isMobile = window.innerWidth <= 768;
+  const planName = (code) => (SUBSCRIPTION_PLANS[code] ? SUBSCRIPTION_PLANS[code].name : code);
+  // Человекочитаемый срок плана: «на 8 дней», «на год», «бессрочно»
+  const planTerm = (code) => {
+    const p = SUBSCRIPTION_PLANS[code];
+    if (!p) return '';
+    if (p.durationDays == null) return 'бессрочно';
+    if (p.durationDays === 365) return 'на год';
+    return `на ${p.durationDays} дней`;
+  };
+
+
+  // Счётчики заявок грузим всегда, независимо от активной вкладки — иначе бейджи врут
+  const fetchCounters = async () => {
+    try {
+      const [u, r] = await Promise.all([
+        fetch(`${API_URL}/api/admin/users/pending`, { credentials: 'include' }),
+        fetch(`${API_URL}/api/subscriptions/admin/subscription-requests`, { credentials: 'include' })
+      ]);
+      const ud = await u.json();
+      const rd = await r.json();
+      if (ud.success) setPendingUsers(ud.users);
+      if (rd.success) setSubRequests(rd.data);
+    } catch (err) { /* счётчики не критичны */ }
+  };
 
   useEffect(() => {
     fetchData();
+    fetchCounters();
   }, [activeTab]);
+
 
   const fetchData = async () => {
     try {
       setLoading(true);
       setError('');
-      const endpoint = activeTab === 'all' ? '' : '/pending';
-      const res = await fetch(`${API_URL}/api/admin/users${endpoint}`, { credentials: 'include' });
-      const data = await res.json();
-      
-      if (data.success) {
-        if (activeTab === 'all') setUsers(data.users);
-        else setPendingUsers(data.users);
+      if (activeTab === 'subs') {
+        const [rRes, sRes] = await Promise.all([
+          fetch(`${API_URL}/api/subscriptions/admin/subscription-requests`, { credentials: 'include' }),
+          fetch(`${API_URL}/api/subscriptions/admin/subscriptions`, { credentials: 'include' })
+        ]);
+        const rd = await rRes.json();
+        const sd = await sRes.json();
+        if (rd.success) setSubRequests(rd.data); else setError(rd.error || 'Ошибка загрузки заявок');
+        if (sd.success) setSubsList(sd.data); else setError(sd.error || 'Ошибка загрузки подписок');
       } else {
-        setError(data.error || 'Ошибка загрузки');
+        const endpoint = activeTab === 'all' ? '' : '/pending';
+        const res = await fetch(`${API_URL}/api/admin/users${endpoint}`, { credentials: 'include' });
+        const data = await res.json();
+        if (data.success) {
+          if (activeTab === 'all') setUsers(data.users);
+          else setPendingUsers(data.users);
+        } else {
+          setError(data.error || 'Ошибка загрузки');
+        }
       }
     } catch (err) {
       setError('Ошибка сети: ' + err.message);
@@ -62,31 +105,92 @@ export default function AdminUsersPage() {
     }
   };
 
-  const handleApprove = async (id) => {
-    const roles = prompt('Введите роли через запятую (например: appointments,admin_content):', 'appointments');
-    if (roles === null) return;
-    const roleArray = roles.split(',').map(r => r.trim()).filter(Boolean);
-
-    try {
-      const res = await fetch(`${API_URL}/api/admin/users/${id}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ roles: roleArray })
-      });
-      if (res.ok) {
-        alert('Пользователь подтвержден!');
-        fetchData();
-      } else {
-        alert('Ошибка при подтверждении');
-      }
-    } catch (err) { alert(err.message); }
+  // Одобрение регистрации: открываем ту же модалку ролей в режиме approve
+  const handleApprove = (user) => {
+    setSelectedUser(user);
+    setUserRoles(['appointments']); // стартовая роль нового юзера
+    setApproveMode(true);
   };
 
   const handleReject = async (id) => {
     if (!window.confirm('Отклонить заявку? Пользователь будет удален.')) return;
     try {
       await fetch(`${API_URL}/api/admin/users/${id}/reject`, { method: 'POST', credentials: 'include' });
+      fetchData();
+      fetchCounters();
+    } catch (err) { alert(err.message); }
+  };
+
+  const handleGrantSubRequest = async (r) => {
+    const note = prompt('Примечание к выдаче (необязательно):', '');
+    if (note === null) return;
+    try {
+      const res = await fetch(`${API_URL}/api/subscriptions/admin/subscription-requests/${r.id}/grant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ note: note || null })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        alert('Подписка выдана!');
+      } else {
+        alert('Ошибка: ' + (data.error || `код ${res.status}`));
+      }
+      fetchData();
+      fetchCounters();
+    } catch (err) { alert(err.message); }
+  };
+
+  const handleRejectSubRequest = async (r) => {
+    const reason = prompt('Причина отклонения (сохранится в примечании заявки):', '');
+    if (reason === null) return;
+    if (!window.confirm('Отклонить заявку на подписку?')) return;
+    try {
+      const res = await fetch(`${API_URL}/api/subscriptions/admin/subscription-requests/${r.id}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ note: reason || null })
+      });
+      const data = await res.json();
+      if (!(res.ok && data.success)) alert('Ошибка: ' + (data.error || `код ${res.status}`));
+      fetchData();
+      fetchCounters();
+    } catch (err) { alert(err.message); }
+  };
+
+  const handleEditSubRequestNote = async (r) => {
+    const note = prompt('Примечание к заявке:', r.note || '');
+    if (note === null) return;
+    try {
+      const res = await fetch(`${API_URL}/api/subscriptions/admin/subscription-requests/${r.id}/note`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ note: note || null })
+      });
+      const data = await res.json();
+      if (!(res.ok && data.success)) alert('Ошибка: ' + (data.error || `код ${res.status}`));
+      fetchData();
+    } catch (err) { alert(err.message); }
+  };
+
+  const handleEditSubscription = async (s) => {
+    const cur = s.expires_at ? new Date(s.expires_at).toLocaleDateString('sv-SE') : '';
+    const exp = prompt(`Дата окончания (ГГГГ-ММ-ДД). Пусто — бессрочно.\nТекущая: ${cur || 'бессрочно'}`, cur);
+    if (exp === null) return;
+    const note = prompt('Примечание:', s.note || '');
+    if (note === null) return;
+    try {
+      const res = await fetch(`${API_URL}/api/subscriptions/admin/subscriptions/${s.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ expires_at: exp || null, note: note || null })
+      });
+      const data = await res.json();
+      if (!(res.ok && data.success)) alert('Ошибка: ' + (data.error || `код ${res.status}`));
       fetchData();
     } catch (err) { alert(err.message); }
   };
@@ -137,15 +241,50 @@ export default function AdminUsersPage() {
     } catch (err) { alert(err.message); }
   };
 
+  const handleConfirmApprove = async () => {
+    if (!selectedUser) return;
+    try {
+      const res = await fetch(`${API_URL}/api/admin/users/${selectedUser.id}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ roles: userRoles })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setSelectedUser(null);
+        setApproveMode(false);
+        fetchData();
+        fetchCounters();
+      } else {
+        alert('Ошибка при подтверждении: ' + (data.error || `код ${res.status}`));
+      }
+    } catch (err) { alert(err.message); }
+  };
+
+
     const handleOpenActivity = async (id) => {
     setActivityUserId(id);
     setActivityLoading(true);
     setActivityData(null);
     try {
-      const res = await fetch(`${API_URL}/api/admin/users/${id}/activity`, { credentials: 'include' });
+      const [res, subsRes, reqRes] = await Promise.all([
+        fetch(`${API_URL}/api/admin/users/${id}/activity`, { credentials: 'include' }),
+        fetch(`${API_URL}/api/subscriptions/admin/subscriptions?user_id=${id}`, { credentials: 'include' }),
+        fetch(`${API_URL}/api/subscriptions/admin/subscription-requests?user_id=${id}`, { credentials: 'include' })
+      ]);
       const data = await res.json();
-      if (data.success) setActivityData(data.data);
-      else alert('Ошибка загрузки отчета');
+      const subsData = await subsRes.json();
+      const reqData = await reqRes.json();
+      if (data.success) {
+        setActivityData({
+          ...data.data,
+          subs: subsData.success ? subsData.data : [],
+          subReqs: reqData.success ? reqData.data : []
+        });
+      } else {
+        alert('Ошибка загрузки отчета');
+      }
     } catch (err) {
       alert('Ошибка сети: ' + err.message);
     } finally {
@@ -180,6 +319,12 @@ export default function AdminUsersPage() {
           style={{ padding: '10px 20px', backgroundColor: activeTab === 'pending' ? '#007bff' : '#f8f9fa', color: activeTab === 'pending' ? 'white' : '#495057', border: 'none', borderRadius: '8px 8px 0 0', cursor: 'pointer', fontWeight: activeTab === 'pending' ? 'bold' : 'normal' }}
         >
           Заявки ({pendingUsers.length})
+        </button>
+        <button 
+          onClick={() => setActiveTab('subs')} 
+          style={{ padding: '10px 20px', backgroundColor: activeTab === 'subs' ? '#007bff' : '#f8f9fa', color: activeTab === 'subs' ? 'white' : '#495057', border: 'none', borderRadius: '8px 8px 0 0', cursor: 'pointer', fontWeight: activeTab === 'subs' ? 'bold' : 'normal' }}
+        >
+          Подписки ({subRequests.filter(r => r.status === 'pending').length})
         </button>
       </div>
 
@@ -317,6 +462,106 @@ export default function AdminUsersPage() {
           </div>
         ))}
       </div>
+      ) : activeTab === 'subs' ? (
+        /* ПОДПИСКИ */
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '25px' }}>
+          <div>
+            <h3 style={{ margin: '0 0 10px 0' }}>📨 Заявки на подписки</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {subRequests.length === 0 ? (
+                <div>Заявок нет.</div>
+              ) : subRequests.map(r => (
+                <div key={r.id} style={{ position: 'relative', border: '1px solid #dee2e6', borderRadius: '8px', padding: '15px 15px 30px 15px', 
+                      backgroundColor: r.status === 'pending' ? '#fff8e1' : '#f8f9fa', display: 'flex', 
+                      justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                  <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+                    <div style={{ width: '40px', height: '40px', borderRadius: '50%', backgroundColor: '#e9ecef', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                      {r.user_avatar_url ? (
+                        <img
+                          src={`${API_URL}/api/curl-proxy-image?url=${encodeURIComponent(r.user_avatar_url)}&size=S`}
+                          alt="Аватар"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        <span style={{ fontWeight: 'bold', color: '#6c757d', fontSize: '16px' }}>
+                          {r.user_name?.charAt(0).toUpperCase() || '?'}
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <div style={{ fontWeight: 'bold', fontSize: '15px' }}>
+                        {r.user_name || 'Без имени'} — {planName(r.plan_code)}{r.seminar_title ? `: ${r.seminar_title}` : ''}
+                      </div>
+
+                    <div style={{ color: '#666', fontSize: '13px' }}>
+                      {formatPhone(r.user_phone)} {r.user_email && `| ${r.user_email}`} | {new Date(r.created_at).toLocaleString('ru-RU')}
+                    </div>
+                    <div style={{ marginTop: '4px', fontSize: '12px', fontWeight: 'bold', color: r.status === 'pending' ? '#856404' : r.status === 'granted' ? '#28a745' : '#dc3545' }}>
+                      {r.status === 'pending' ? '⏳ Ожидает обработки' : r.status === 'granted' ? '✅ Выдана' : '❌ Отклонена'}
+                      {r.note && <span style={{ fontWeight: 'normal', color: '#856404' }}> | 📝 {r.note}</span>}
+                    </div>
+                    <button onClick={() => handleEditSubRequestNote(r)} style={{ marginTop: '4px', padding: '2px 8px', fontSize: '12px', background: 'none', border: '1px solid #dee2e6', borderRadius: '4px', cursor: 'pointer', color: '#495057' }}>
+                      ✎ Примечание
+                    </button>
+                    </div>
+                  </div>
+                  {r.status === 'pending' && (
+                    <div style={{ display: 'flex', gap: '10px' }}>
+                      <button onClick={() => handleGrantSubRequest(r)} style={{ padding: '8px 12px', backgroundColor: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
+                        Выдать
+                      </button>
+                      <button onClick={() => handleRejectSubRequest(r)} style={{ padding: '8px 12px', backgroundColor: '#dc3545', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
+                        Отклонить
+                      </button>
+                    </div>
+                  )}
+                  <div style={{ position: 'absolute', right: '15px', bottom: '8px', fontSize: '14px', fontWeight: 'bold', color: '#495057' }}>
+                    {planTerm(r.plan_code)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div>
+            <h3 style={{ margin: '0 0 10px 0' }}>📋 Все выданные подписки</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {subsList.length === 0 ? (
+                <div>Подписок нет.</div>
+              ) : subsList.map(s => (
+                <div key={s.id} style={{ border: '1px solid #dee2e6', borderRadius: '8px', padding: '10px 15px', backgroundColor: s.is_active ? 'white' : '#f8f9fa', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+                    <div style={{ width: '40px', height: '40px', borderRadius: '50%', backgroundColor: '#e9ecef', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                      {s.user_avatar_url ? (
+                        <img
+                          src={`${API_URL}/api/curl-proxy-image?url=${encodeURIComponent(s.user_avatar_url)}&size=S`}
+                          alt="Аватар"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        <span style={{ fontWeight: 'bold', color: '#6c757d', fontSize: '16px' }}>
+                          {s.user_name?.charAt(0).toUpperCase() || '?'}
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <div style={{ fontWeight: 'bold', fontSize: '14px' }}>
+                      {s.user_name || 'Без имени'} — {planName(s.plan_code)}{s.seminar_title ? `: ${s.seminar_title}` : ''} {s.is_active ? '🟢' : '⚪'}
+                    </div>
+                    <div style={{ color: '#666', fontSize: '13px' }}>
+                      Выдана: {new Date(s.created_at).toLocaleDateString('ru-RU')}
+                      {s.expires_at ? ` | до ${new Date(s.expires_at).toLocaleDateString('ru-RU')}` : ' | бессрочно'}
+                    </div>
+                    {s.note && <div style={{ color: '#856404', fontSize: '13px' }}>📝 {s.note}</div>}
+                    </div>
+                  </div>
+                  <button onClick={() => handleEditSubscription(s)} title="Править срок и примечание" style={{ padding: '6px 12px', backgroundColor: '#e3f2fd', color: '#007bff', border: '1px solid #90caf9', borderRadius: '4px', cursor: 'pointer' }}>
+                    ✎
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       ) : (
         /* СПИСОК ЗАЯВОК */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -328,7 +573,7 @@ export default function AdminUsersPage() {
               </div>
               <div style={{ display: 'flex', gap: '10px' }}>
                 <ButtonWithTooltip 
-                  onClick={() => handleApprove(u.id)} 
+                  onClick={() => handleApprove(u)} 
                   tooltip="Подтвердить регистрацию и назначить роли"
                   style={{ padding: '8px 12px', backgroundColor: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
                 >
@@ -352,7 +597,7 @@ export default function AdminUsersPage() {
       {selectedUser && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
           <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '8px', width: '400px',  maxWidth: '90%' }}>
-            <h3 style={{ marginTop: 0 }}>Роли Ларчика: {selectedUser.name}</h3>
+            <h3 style={{ marginTop: 0 }}>{approveMode ? 'Одобрение регистрации' : 'Роли Ларчика'}: {selectedUser.name}</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '20px' }}>
               {ALL_ROLES.map(r => (
                 <label key={r.value} style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
@@ -361,9 +606,9 @@ export default function AdminUsersPage() {
                 </label>
               ))}
             </div>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <ButtonWithTooltip 
-                onClick={() => setSelectedUser(null)} 
+                onClick={() => { setSelectedUser(null); setApproveMode(false); }} 
                 tooltip="Закрыть без сохранения"
                 style={{ padding: '8px 16px', border: '1px solid #ddd', borderRadius: '4px', cursor: 'pointer', background: 'white' }}
               >
@@ -371,8 +616,8 @@ export default function AdminUsersPage() {
               </ButtonWithTooltip>
 
               <ButtonWithTooltip 
-                onClick={handleSaveRoles} 
-                tooltip="Сохранить изменения ролей"
+                onClick={approveMode ? handleConfirmApprove : handleSaveRoles} 
+                tooltip={approveMode ? 'Одобрить регистрацию с выбранными ролями' : 'Сохранить изменения ролей'}
                 style={{ padding: '8px 16px', backgroundColor: '#007bff', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
               >
                 Сохранить
@@ -541,6 +786,49 @@ export default function AdminUsersPage() {
                     )}
                   </div>
 
+                  {/* Блок 8: Подписки */}
+                  <div>
+                    <h4 style={{ margin: '0 0 10px 0', borderBottom: '1px solid #eee', paddingBottom: '5px' }}>💎 Подписки</h4>
+                    {(activityData.subs || []).length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                        {activityData.subs.map(s => (
+                          <div key={s.id} style={{ fontSize: '13px', backgroundColor: s.is_active ? '#f6fff6' : '#f8f9fa', padding: '8px', borderRadius: '4px', border: '1px solid #eee', borderLeft: s.is_active ? '4px solid #28a745' : '4px solid #adb5bd' }}>
+                            <div style={{ fontWeight: 'bold' }}>
+                              {planName(s.plan_code)}{s.seminar_title ? ` — ${s.seminar_title}` : ''} {s.is_active ? '🟢 активна' : '⚪ истекла'}
+                            </div>
+                            <div style={{ color: '#666' }}>
+                              Выдана: {new Date(s.created_at).toLocaleDateString('ru-RU')}
+                              {s.expires_at ? ` | до ${new Date(s.expires_at).toLocaleDateString('ru-RU')}` : ' | бессрочно'}
+                            </div>
+                            {s.note && <div style={{ color: '#856404' }}>📝 {s.note}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p style={{ fontSize: '13px', color: '#666' }}>Подписок нет.</p>
+                    )}
+                  </div>
+
+                  {/* Блок 9: История заявок на подписки */}
+                  <div>
+                    <h4 style={{ margin: '0 0 10px 0', borderBottom: '1px solid #eee', paddingBottom: '5px' }}>📨 История заявок на подписки</h4>
+                    {(activityData.subReqs || []).length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                        {activityData.subReqs.map(r => (
+                          <div key={r.id} style={{ fontSize: '13px', display: 'flex', justifyContent: 'space-between', borderBottom: '1px dashed #eee', paddingBottom: '3px' }}>
+                            <span>
+                              {planName(r.plan_code)}{r.seminar_title ? ` — ${r.seminar_title}` : ''} | {new Date(r.created_at).toLocaleString('ru-RU')}
+                            </span>
+                            <span style={{ fontWeight: 'bold', color: r.status === 'granted' ? '#28a745' : r.status === 'rejected' ? '#dc3545' : '#856404' }}>
+                              {r.status === 'granted' ? '✅ выдана' : r.status === 'rejected' ? '❌ отклонена' : '⏳ ждёт'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p style={{ fontSize: '13px', color: '#666' }}>Заявок на подписки не было.</p>
+                    )}
+                  </div>
                 </div>
               ) : null}
             </div>

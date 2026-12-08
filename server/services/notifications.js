@@ -1,6 +1,7 @@
 // server/services/notifications.js
 const webpush = require('web-push');
 const cron = require('node-cron');
+const nodemailer = require('nodemailer');
 const { connectDB } = require('../db');
 const { sendMaxMessage, logNotification } = require('./maxBot');
 // const { sendTelegramNotification } = require('./telegramBot'); // пока не активируем
@@ -14,6 +15,50 @@ webpush.setVapidDetails(
 
 const TZ = 'Europe/Moscow';
 const timeStr = (d) => d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: TZ });
+
+// --- Email (SMTP) ---
+// Без SMTP_USER в .env транспорт не создаётся и email тихо пропускается
+const mailTransporter = process.env.SMTP_USER
+  ? nodemailer.createTransport({
+      host: process.env.SMTP_HOST || 'smtp.yandex.ru',
+      port: Number(process.env.SMTP_PORT) || 465,
+      secure: (Number(process.env.SMTP_PORT) || 465) === 465,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+    })
+  : null;
+
+console.log(mailTransporter
+  ? `✅ [EMAIL INIT] Транспортёр создан: ${process.env.SMTP_HOST || 'smtp.yandex.ru'}, отправитель ${process.env.SMTP_USER}`
+  : '🔕 [EMAIL INIT] SMTP не настроен — почтовый канал отключён (SMTP_USER нет в .env)');
+
+
+const sendEmail = async (to, subject, text) => {
+  if (!mailTransporter) { console.log('⚠️ [EMAIL] пропущено: SMTP не настроен (SMTP_USER нет в .env)'); return false; }
+  if (!to) { console.log('⚠️ [EMAIL] пропущено: у получателя нет email'); return false; }
+  //if (process.env.DISABLE_NOTIFICATIONS === 'true') { console.log('🔕 [EMAIL] пропущено: DISABLE_NOTIFICATIONS=true'); return false; }
+  try {
+    await mailTransporter.sendMail({
+      from: `"Ларчик" <${process.env.SMTP_USER}>`,
+      to,
+      subject,
+      text
+    });
+    console.log(`✅ [EMAIL] отправлено на ${to}`);
+    return true;
+  } catch (e) {
+    console.error('❌ [EMAIL]', e.message);
+    return false;
+  }
+};
+
+// Проверка журнала: успешное оповещение с таким (user_id, kind, text) уже было?
+const alreadySent = async (client, userId, kind, text) => {
+  const r = await client.query(
+    `SELECT 1 FROM appt_notifications WHERE user_id = $1 AND kind = $2 AND text = $3 AND status = 'sent' LIMIT 1`,
+    [userId, kind, text]
+  );
+  return r.rowCount > 0;
+};
 
 // Функция отправки пуша с жестким таймаутом.  // --- FCM (web-push) ---
 // Возвращает true, если хотя бы одна подписка приняла пуш.
@@ -236,4 +281,200 @@ const startNotificationCron = () => {
 
 
 
-module.exports = { startNotificationCron, sendPushToUser };
+// ────────── Админ-оповещения о заявках (регистрация, подписки) ──────────
+// Однократные события — notifyUser/notifyAdmins из роутов.
+// Напоминания о нерассмотренных заявках — startAdminAlertCron: расписание по возрасту
+// заявки (0–5 мин каждую минуту, далее каждые 5 минут) без таблицы отметок
+
+const SITE = 'https://react.c-e.ru';
+// Куда ведёт ссылка из оповещений — страница управления пользователями.
+// Если у неё другой путь — поправьте здесь
+const ADMIN_USERS_URL = '/larchik/admin/users';
+
+const getAdmins = async (client) => {
+  const res = await client.query(
+    `SELECT u.id, u.max_user_id, u.email, u.name
+     FROM users u
+     JOIN user_roles ur ON ur.user_id = u.id
+     WHERE ur.role = 'admin'`
+  );
+  return res.rows;
+};
+
+// Возраст заявки в минутах, при котором пора напоминать
+const dueForReminder = (ageMin) => ageMin <= 5 || (ageMin > 5 && (ageMin - 5) % 5 === 0);
+
+// Доставка одному получателю: Макс (если есть max_user_id) + FCM-пуш
+const deliverAlert = async (recipient, { title, body, url, kind, email, emailBody }) => {
+  let ok = false;
+  if (recipient.max_user_id) {
+    try {
+      const lines = [title, '', body];
+      if (url) lines.push('', `[Открыть в Ларчике](${SITE}${url})`);
+      await sendMaxMessage(String(recipient.max_user_id), lines.join('\n'), { kind, internalUserId: recipient.id });
+      ok = true;
+    } catch (e) {
+      console.error('❌ [ALERT] Max:', e.message);
+    }
+  }
+  const pushOk = await sendPushToUser(recipient.id, { title, body, url: url || '/' }, recipient.name);
+  ok = ok || pushOk;
+  // Email — только по явному флагу alert.email и если у получателя он есть.
+  // Если передан emailBody — он и есть полный текст письма (ссылка внутри по {link}, ссылка снизу не дописывается)
+  if (email && recipient.email) {
+    const mailText = emailBody
+      ? emailBody.replace(/\{link\}/g, `${SITE}${url || ''}`)
+      : `${body}${url ? `\n\n${SITE}${url}` : ''}`;
+    const mailOk = await sendEmail(recipient.email, title, mailText);
+    ok = ok || mailOk;
+  }
+  return ok;
+};
+
+const logAlert = async (client, recipient, alert, ok) => {
+  try {
+    await logNotification(client, {
+      internalUserId: recipient.id,
+      channel: 'fcm',
+      kind: alert.kind || 'admin_alert',
+      appointmentId: null,
+      leadMinutes: null,
+      text: `${alert.title}: ${alert.body}`,
+      status: ok ? 'sent' : 'failed',
+      error: ok ? null : 'не доставлено ни в один канал'
+    });
+  } catch (e) {
+    // Если в таблице notifications есть NOT NULL по appointment_id — лог упадёт,
+    // но отправка к этому моменту уже прошла. Скажите — поправим
+    console.error('[ALERT] log:', e.message);
+  }
+};
+
+// Оповещение всем админам
+const notifyAdmins = async (alert) => {
+  const client = await connectDB();
+  try {
+    const admins = await getAdmins(client);
+    for (const admin of admins) {
+      const ok = await deliverAlert(admin, alert);
+      await logAlert(client, admin, alert, ok);
+    }
+  } catch (e) {
+    console.error('[ADMIN-ALERT ERROR]', e.message);
+  }
+};
+
+// Оповещение конкретному пользователю
+const notifyUser = async (userId, alert) => {
+  const client = await connectDB();
+  try {
+    const u = await client.query('SELECT id, max_user_id, email, name FROM users WHERE id = $1', [userId]);
+    if (u.rows.length === 0) return;
+    const ok = await deliverAlert(u.rows[0], alert);
+    await logAlert(client, u.rows[0], alert, ok);
+  } catch (e) {
+    console.error('[USER-ALERT ERROR]', e.message);
+  }
+};
+
+// Крон напоминаний о нерассмотренных заявках
+const startAdminAlertCron = () => {
+  if (process.env.NODE_ENV !== 'production' || process.env.DISABLE_NOTIFICATIONS === 'true') {
+    console.log('🔕 [ADMIN-ALERT] Напоминания о заявках отключены (не production или DISABLE_NOTIFICATIONS=true)');
+    return;
+  }
+
+  cron.schedule('* * * * *', async () => {
+    const client = await connectDB();
+    try {
+      const admins = await getAdmins(client);
+      if (admins.length === 0) return;
+
+      // 1) Заявки на регистрацию: юзер создан, но роли ещё не назначены (не одобрен)
+      // Критерий «заявка на регистрацию» — ровно как в GET /api/admin/users/pending:
+      // is_active = false. Тогда крон и вкладка «Заявки» всегда согласованы:
+      // напоминания прекращаются в тот же момент, когда юзер исчезает со вкладки
+      const pendingRegs = await client.query(
+        `SELECT u.id, u.name, u.phone, u.email,
+                FLOOR(EXTRACT(EPOCH FROM (NOW() - u.created_at)) / 60)::int AS age_min
+         FROM users u
+         WHERE u.is_active = false
+         ORDER BY u.created_at`
+      );
+      for (const pu of pendingRegs.rows) {
+        if (!dueForReminder(pu.age_min)) continue;
+        const title = '🔔 Заявка на регистрацию ждёт одобрения';
+        const body = `${pu.name || 'Без имени'}${pu.phone ? `, ${pu.phone}` : ''}${pu.email ? `, ${pu.email}` : ''} — ждёт уже ${pu.age_min} мин.`;
+        for (const admin of admins) {
+          await deliverAlert(admin, { title, body, url: ADMIN_USERS_URL, kind: 'reg_pending_reminder' });
+        }
+      }
+
+      // 2) Заявки на подписки: status = 'pending'
+      const pendingSubs = await client.query(
+        `SELECT r.id, r.user_id, r.plan_code,
+                u.name AS user_name, u.phone AS user_phone,
+                s.title AS seminar_title,
+                FLOOR(EXTRACT(EPOCH FROM (NOW() - r.created_at)) / 60)::int AS age_min
+         FROM subscriptions_requests r
+         LEFT JOIN users u ON u.id = r.user_id
+         LEFT JOIN videoseminar_seminars s ON s.id = r.seminar_id
+         WHERE r.status = 'pending'
+         ORDER BY r.created_at`
+      );
+      for (const pr of pendingSubs.rows) {
+        if (!dueForReminder(pr.age_min)) continue;
+        const isDemo = pr.plan_code === 'seminar_demo';
+        const title = isDemo ? '🔔 Заявка на демо-доступ ждёт обработки' : '🔔 Заявка на подписку ждёт обработки';
+        const body = `${pr.user_name || 'Без имени'}${pr.user_phone ? `, ${pr.user_phone}` : ''} — ${isDemo ? 'демо' : 'подписка'}${pr.seminar_title ? ` «${pr.seminar_title}»` : ''}, ждёт уже ${pr.age_min} мин.`;
+        for (const admin of admins) {
+          if (pr.user_id && pr.user_id === admin.id) continue; // админ сам себе не напоминает
+          await deliverAlert(admin, { title, body, url: ADMIN_USERS_URL, kind: 'sub_pending_reminder' });
+        }
+      }
+
+      // 3) Экспирация подписок. Дедупликация — по журналу appt_notifications:
+      // шлём, только если успешной записи с этим (user_id, kind, text) ещё нет.
+      // Дата экспирации в тексте делает событие уникальным: продлили — истекло снова —
+      // текст новый — оповещение уйдёт заново
+      const expired = await client.query(
+        `SELECT su.user_id, su.plan_code, su.expires_at,
+                u.name AS user_name, u.phone AS user_phone,
+                s.title AS seminar_title
+         FROM subscriptions_user su
+         LEFT JOIN users u ON u.id = su.user_id
+         LEFT JOIN videoseminar_seminars s ON s.id = su.seminar_id
+         WHERE su.expires_at IS NOT NULL AND su.expires_at <= NOW()`
+      );
+      for (const ex of expired.rows) {
+        const isDemo = ex.plan_code === 'seminar_demo';
+        const title = isDemo ? '⏱ Демо-доступ завершён' : '⏱ Подписка истекла';
+        const expDate = new Date(ex.expires_at).toLocaleDateString('ru-RU');
+
+        // Юзеру. Если доставки не было (нет каналов или упало) — статус failed,
+        // и на следующем тике попробуем снова: догоним, когда канал появится
+        if (ex.user_id) {
+          const userBody = ex.seminar_title
+            ? `Доступ к «${ex.seminar_title}» до ${expDate} закончился.`
+            : `Срок подписки (до ${expDate}) закончился.`;
+          if (!(await alreadySent(client, ex.user_id, 'sub_expired', `${title}: ${userBody}`))) {
+            await notifyUser(ex.user_id, { title, body: userBody, url: '/larchik/seminars', kind: 'sub_expired', email: true });
+          }
+        }
+
+        // Админам — в тексте имя и телефон юзера, поэтому события разных юзеров не путаются
+        const adminBody = `${ex.user_name || 'Без имени'}${ex.user_phone ? `, ${ex.user_phone}` : ''}: ${isDemo ? 'демо' : 'подписка'}${ex.seminar_title ? ` «${ex.seminar_title}»` : ''} — срок (до ${expDate}) вышел.`;
+        for (const admin of admins) {
+          if (await alreadySent(client, admin.id, 'sub_expired_admin', `${title}: ${adminBody}`)) continue;
+          const ok = await deliverAlert(admin, { title, body: adminBody, kind: 'sub_expired_admin' });
+          await logAlert(client, admin, { title, body: adminBody, kind: 'sub_expired_admin' }, ok);
+        }
+      }
+    } catch (e) {
+      console.error('[ADMIN-ALERT CRON ERROR]', e.message);
+    }
+  });
+};
+
+module.exports = { startNotificationCron, sendPushToUser, notifyAdmins, notifyUser, startAdminAlertCron, sendEmail };
+

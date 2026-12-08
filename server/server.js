@@ -20,7 +20,6 @@ const { ensureVideoCached } = require('./services/videoService');
 const { buildCleanupReport, deleteFiles } = require('./services/storageCleanup');
 const subscriptionsRoutes = require('./routes/subscriptions');
 
-
 // 2. Инициализация
 const app = express();
 // 👈 Включаем доверие к прокси (Nginx), чтобы получать реальный IP клиента
@@ -5060,10 +5059,11 @@ app.get('/api/media-file/:id', async (req, res) => {
   });
 
 // ДОБАВЬТЕ в самый конец файла, перед app.listen:
-const { startNotificationCron } = require('./services/notifications');
+const { startNotificationCron, startAdminAlertCron } = require('./services/notifications');
 // ...
 // Запускаем cron-задачу
 startNotificationCron();
+startAdminAlertCron(); // напоминания админу о заявках (регистрации, подписки)
 
 console.log('Test end points:');
 console.log('Test GET  /api/check-token               :  http://localhost:3001/api/check-token');

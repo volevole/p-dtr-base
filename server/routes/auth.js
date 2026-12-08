@@ -10,7 +10,7 @@ const {
   verifyToken, hashRefreshToken, verifyRefreshToken 
 } = require('../auth');
 const { requireAuth } = require('../middleware/auth');
-const { sendPushToUser } = require('../services/notifications');
+const { sendPushToUser, notifyAdmins, sendEmail } = require('../services/notifications');
 
 // Rate limit для входа: 5 НЕУДАЧНЫХ попыток за 15 минут на IP.
 // Учитываем только 401 (неверный телефон/пароль). Ошибки сервера (500/503 —
@@ -34,6 +34,12 @@ const loginLimiter = (req, res, next) => {
 
   const entry = failedLoginsByIp.get(key);
   if (entry && entry.count >= MAX && now < entry.resetAt) {
+    // Оповещаем админов один раз на окно (15 мин): флаг в записи Map,
+    // после resetAt счётчик и флаг обнулятся вместе
+    if (!entry.notified) {
+      entry.notified = true;
+      notifyAdmins({ title: '🚨 Брутфорс: лимит попыток входа с IP', body: `Более ${MAX} неудачных входов за 15 мин с IP ${key}. Блокировка ещё на ${Math.ceil((entry.resetAt - now) / 60000)} мин.`, kind: 'bruteforce_ip' }).catch(() => {});
+    }
     const mins = Math.max(1, Math.ceil((entry.resetAt - now) / 60000));
     return res.status(429).json({
       success: false,
@@ -136,6 +142,23 @@ const registerLimiter = (req, res, next) => {
         [normalizedPhone, passwordHash, name, email || null]
       );
       
+      // Email юзеру сразу, по факту заявки — не дожидаясь одобрения админом
+      // (текст повторяет экран «✅ Заявка отправлена» на фронте)
+      try {
+        if (result.rows[0].email) {
+          await sendEmail(
+            result.rows[0].email,
+            '✅ Заявка на регистрацию принята',
+            `Здравствуйте, ${name}!\n\n` +
+            `Ваша заявка на регистрацию в Ларчике принята и ожидает подтверждения администратора.\n\n` +
+            `Как только администратор подтвердит заявку, уведомление придёт на этот адрес — после этого можно будет войти.\n\n` +
+            `С уважением,\nкоманда Ларчика`
+          );
+        }
+      } catch (e) {
+        console.error('[NOTIFY ERROR] register:', e.message);
+      }
+
       res.json({
         success: true,
         message: 'Регистрация отправлена. Дождитесь подтверждения администратора.',
@@ -187,7 +210,23 @@ const registerLimiter = (req, res, next) => {
                 VALUES ($1, $2, $3, $4, 'login_blocked', 'blocked', 'too_many_attempts')`,
                 [phone, deviceId, ipAddress, userAgent]
             );
-            
+
+            // Оповещаем админов один раз на серию: только что вставленный лог
+            // тоже попадает в выборку, поэтому «первая блокировка» = их не больше одной
+            try {
+                const dupBlock = await client.query(
+                `SELECT 1 FROM auth_logs
+                 WHERE device_id = $1 AND action = 'login_blocked'
+                   AND created_at > NOW() - INTERVAL '30 minutes' LIMIT 2`,
+                [deviceId]
+                );
+                if (dupBlock.rowCount <= 1) {
+                await notifyAdmins({ title: '🚨 Брутфорс: устройство заблокировано', body: `${failCount} неудачных входов за 30 мин. Устройство ${deviceId}, IP ${ipAddress}, телефон: ${phone || '—'}`, kind: 'bruteforce_device' });
+                }
+            } catch (e) {
+                console.error('[NOTIFY ERROR] bruteforce device:', e.message);
+            }
+
             return res.status(429).json({ 
                 success: false, 
                 error: 'Слишком много неудачных попыток входа. Ваше устройство заблокировано на 30 минут.' 

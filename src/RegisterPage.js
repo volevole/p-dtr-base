@@ -122,7 +122,7 @@ function RegisterPage() {
             onChange={handleChange} 
             placeholder="+79031234567"
             required 
-            autoComplete="off"
+            autoComplete="username"
             style={{ width: '100%', padding: '10px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', fontSize: '16px' }}
           />
         </div>
@@ -151,7 +151,7 @@ function RegisterPage() {
             value={formData.email} 
             onChange={handleChange} 
             placeholder="your@email.com"
-            autoComplete="off"
+            autoComplete="email"
             style={{ width: '100%', padding: '10px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', fontSize: '16px' }}
           />
           <div style={{ fontSize: '12px', color: '#666', marginTop: '4px' }}>

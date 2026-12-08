@@ -1,3 +1,15 @@
+06-12-2026
+Для автоматических оповещений по почте создал пароль приложения для своей почты 
+thereramblerru@yandex.ru
+пароль  teorrlvdzxojzrgb
+
+и получилось
+SMTP_HOST=smtp.yandex.ru
+SMTP_PORT=465
+SMTP_USER=thereramblerru@yandex.ru
+SMTP_PASS=teorrlvdzxojzrgb
+
+
 19-11-26 Создан бот в ТЛГ Larchik_Notifier
 Для пользователя larchik_notify_bot
 Done! Congratulations on your new bot. You will find it at t.me/larchik_notify_bot. You can now add a description, about section and profile 

@@ -1,4 +1,5 @@
 // src/utils/appLogic.js
+import SUBSCRIPTION_PLANS from '../config/subscriptionPlans.json';
 
 // 👈 Константы для напоминаний (лидов)
 export const LEAD_MINUTES_OPTIONS = [1440, 360, 60, 30, 15, 5];
@@ -141,3 +142,7 @@ export const getEntityRoute = (type, id) => {
   if (type === 'user') return '/larchik/admin/users';
   return `/larchik/${routeMap[type] || type}/${id}`;
 };
+
+// ────────── Планы подписок ──────────
+// Единственный источник правды — src/config/subscriptionPlans.json (его же читает сервер)
+export { SUBSCRIPTION_PLANS };

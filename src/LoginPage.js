@@ -66,7 +66,7 @@ function LoginPage() {
             onChange={e => setPhone(e.target.value)} 
             placeholder="+79031234567"
             required 
-            autoComplete="tel"
+            autoComplete="username"
             style={{ 
               width: '100%', 
               padding: '10px', 
@@ -93,6 +93,7 @@ function LoginPage() {
               value={password} 
               onChange={e => setPassword(e.target.value)} 
               required 
+              autoComplete="current-password"
               style={{ 
                 flex: 1,
                 width: '100%',

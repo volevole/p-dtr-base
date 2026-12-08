@@ -90,7 +90,8 @@ self.addEventListener('push', (event) => {
 // 👈 Обработка клика по уведомлению
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const urlToOpen = event.notification.data.url;
+  // Если по какой-то причине в пуше нет ссылки — открываем главную приложения
+  const urlToOpen = (event.notification.data && event.notification.data.url) || '/larchik/';
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {

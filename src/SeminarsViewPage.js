@@ -5,6 +5,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import API_URL from './config/api';
 import MediaViewer from './MediaViewer';
+import { SUBSCRIPTION_PLANS } from './utils/appLogic';
 
 // секунды → «мм:сс»
 const fmtTime = (s) => {
@@ -349,6 +350,11 @@ export default function SeminarsViewPage({ mode = 'app' }) {
   const [searchParams] = useSearchParams();
   const linkExpiration = searchParams.get('expiration'); // 'дд-мм-гггг' из тела ссылки
   const [requestSent, setRequestSent] = useState(false);
+  const [demoUsed, setDemoUsed] = useState(false);
+  const [demoGranted, setDemoGranted] = useState(false);  // демо уже выдавалось
+  const [demoPending, setDemoPending] = useState(false);  // заявка на демо уже есть
+  const [demoSent, setDemoSent] = useState(false);
+
 
 
   // загрузка списка или фида в зависимости от режима
@@ -360,6 +366,10 @@ export default function SeminarsViewPage({ mode = 'app' }) {
       setLoadError(null);
       setFeed(null);
       setRequestSent(false);
+      setDemoUsed(false);
+      setDemoGranted(false);
+      setDemoPending(false);
+      setDemoSent(false);
       try {
 
         if (mode === 'public') {
@@ -401,6 +411,27 @@ export default function SeminarsViewPage({ mode = 'app' }) {
     load();
     return () => { cancelled = true; };
   }, [mode, id]);
+
+  // Проверка «был ли уже демо-доступ» — только когда показан экран покупки
+  useEffect(() => {
+    if (loadError !== 'needs_subscription') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/subscriptions/demo-check/${id}`, { credentials: 'include' });
+        const data = await res.json();
+        if (!cancelled && data.success) {
+          setDemoGranted(!!data.data.granted);
+          setDemoPending(!!data.data.request_exists && !data.data.granted);
+          setDemoUsed(!!data.data.request_exists || !!data.data.granted);
+        }
+      } catch (e) {
+        console.error('[SeminarsView] demo-check error:', e);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [loadError, id]);
+
 
   // активный раздел — по позиции скролла (последняя секция, чей заголовок выше середины)
   const handleScroll = useCallback(() => {
@@ -472,33 +503,78 @@ export default function SeminarsViewPage({ mode = 'app' }) {
         <div style={{ fontSize: '42px', marginBottom: '15px' }}>🔒</div>
         <h2 style={{ marginBottom: '10px' }}>Семинар доступен по подписке</h2>
         <div style={{ color: '#495057', marginBottom: '8px', fontSize: '15px' }}>
-          Подписка на семинар — <b>256 ₽</b>, бессрочно.
+          Подписка на семинар — <b>{SUBSCRIPTION_PLANS.seminar.priceRub} ₽</b>, бессрочно.
         </div>
         <div style={{ color: '#6c757d', marginBottom: '20px', fontSize: '14px' }}>
           {requestSent
             ? 'Заявка отправлена. Администратор активирует подписку и вы получите доступ.'
-            : 'Оставьте заявку — администратор подтвердит оплату и откроет доступ.'}
+            : demoSent
+              ? 'Заявка на демо отправлена. Администратор активирует демо-доступ (8 дней), после можно оформить подписку.'
+              : 'Оставьте заявку — администратор подтвердит оплату и откроет доступ. Можно сначала взять демо-доступ на 8 дней.'}
         </div>
-        {!requestSent && (
+        <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+          {!requestSent && (
+            <button
+              onClick={async () => {
+                try {
+                  const res = await fetch(`${API_URL}/api/subscriptions/requests`, {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ plan_code: 'seminar', seminar_id: id })
+                  });
+                  if (res.ok) setRequestSent(true);
+                } catch (e) { console.error('[SeminarsView] request error:', e); }
+              }}
+              style={{
+                padding: '10px 24px', background: '#007bff', color: '#fff',
+                border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '15px'
+              }}
+            >
+              Запросить подписку
+            </button>
+          )}
           <button
+            disabled={demoUsed}
             onClick={async () => {
+              if (demoUsed) return;
+              const ok = window.confirm(`Взять демо-доступ на ${SUBSCRIPTION_PLANS.seminar_demo.durationDays} дней?\n\nАдминистратор проверит заявку и откроет доступ. Позже, после окончания срока Вашего демо-доступа, Вам можно будет оформить подписку — ${SUBSCRIPTION_PLANS.seminar.priceRub} ₽, бессрочно.`);
+              if (!ok) return;
               try {
-                 const res = await fetch(`${API_URL}/api/subscriptions/requests`, {
+                const res = await fetch(`${API_URL}/api/subscriptions/requests`, {
                   method: 'POST',
                   credentials: 'include',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ plan_code: 'seminar', seminar_id: id })
+                  body: JSON.stringify({ plan_code: 'seminar_demo', seminar_id: id })
                 });
-                if (res.ok) setRequestSent(true);
-              } catch (e) { console.error('[SeminarsView] request error:', e); }
+                if (res.ok) {
+                  setDemoSent(true);
+                } else {
+                  const err = await res.json().catch(() => ({}));
+                  alert(err.error || `Не удалось отправить заявку (код ${res.status})`);
+                }
+              } catch (e) {
+                console.error('[SeminarsView] demo request error:', e);
+                alert('Не удалось отправить заявку — сервер недоступен. Подробности в консоли.');
+              }
             }}
             style={{
-              padding: '10px 24px', background: '#007bff', color: '#fff',
-              border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '15px'
+              padding: '10px 24px',
+              background: demoUsed ? '#e9ecef' : '#6f42c1',
+              color: demoUsed ? '#6c757d' : '#fff',
+              border: 'none', borderRadius: '6px',
+              cursor: demoUsed ? 'default' : 'pointer', fontSize: '15px'
             }}
           >
-            Запросить подписку
+            Запросить демо-доступ
           </button>
+        </div>
+        {demoUsed && (
+          <div style={{ color: '#842029', fontSize: '13px', marginTop: '8px' }}>
+            {demoGranted
+              ? 'У вас уже был демо-доступ на этот семинар'
+              : 'Заявка на демо-доступ уже отправлена — администратор её обработает'}
+          </div>
         )}
         <div style={{ marginTop: '15px' }}>
           <button onClick={handleBack} style={{

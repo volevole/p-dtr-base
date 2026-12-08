@@ -44,6 +44,18 @@ function registerValidSW(swUrl, config) {
   navigator.serviceWorker
     .register(swUrl, { scope: '/larchik/' })
     .then((registration) => {
+      // Если есть ожидающий worker (новая версия) — просим его активироваться сразу
+      if (registration.waiting) {
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+      // Когда новый worker взял управление — перезагружаем страницу, чтобы юзер
+      // сразу оказался на свежей версии
+      let preventReloadLoop = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (preventReloadLoop) return;
+        preventReloadLoop = true;
+        window.location.reload();
+      });
       registration.onupdatefound = () => {
         const installingWorker = registration.installing;
         if (installingWorker == null) {
@@ -52,10 +64,11 @@ function registerValidSW(swUrl, config) {
         installingWorker.onstatechange = () => {
           if (installingWorker.state === 'installed') {
             if (navigator.serviceWorker.controller) {
-              console.log(
-                'New content is available and will be used when all ' +
-                  'tabs for this page are closed. See https://cra.link/PWA.'
-              );
+              console.log('Новая версия доступна — активируем сразу.');
+
+              if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
+              }
 
               if (config && config.onUpdate) {
                 config.onUpdate(registration);

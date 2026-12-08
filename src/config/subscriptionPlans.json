@@ -1,0 +1,17 @@
+{
+  "start": {
+    "name": "Ларчик Старт", "priceRub": 0, "durationDays": null,
+    "limits": { "specializations": 1, "clients": 8, "services": 8, "places": 8, "appointments": 64 }
+  },
+  "profi": {
+    "name": "Ларчик Профи", "priceRub": 512, "durationDays": 365,
+    "limits": { "specializations": null, "clients": 512, "services": 512, "places": 512, "appointments": 1024 }
+  },
+  "unlimited": {
+    "name": "Ларчик Безлимит", "priceRub": 1024, "durationDays": 365,
+    "limits": { "specializations": null, "clients": null, "services": null, "places": null, "appointments": null }
+  },
+  "p-dtr": { "name": "Контент P-DTR", "priceRub": 512, "durationDays": null },
+  "seminar": { "name": "Семинар", "priceRub": 256, "durationDays": null },
+  "seminar_demo": { "name": "Семинар-Демо", "priceRub": 0, "durationDays": 8 }
+}

@@ -4,6 +4,7 @@ const router = express.Router();
 const { connectDB } = require('../db');
 const { hashPassword } = require('../auth');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { notifyAdmins, notifyUser } = require('../services/notifications');
 
 const SUPPORTED_ROLES = [
   'admin', 
@@ -127,7 +128,61 @@ const SUPPORTED_ROLES = [
 
 
       await client.query('COMMIT');
-      
+
+      // Оповещения: юзеру (сейчас каналов у него нет — сработает с InApp), и отправится по е-мейл
+      // админам — копия события. Напоминания крона о заявке прекратятся сами:
+      // is_active стал true
+      try {
+        const uq = await client.query('SELECT name, phone FROM users WHERE id = $1', [id]);
+        const u = uq.rows[0];
+        // Описание доступов — только в письмо, пуш и мессенджеры остаются короткими
+        // {link} в emailBody заменяется в deliverAlert на реальный адрес приложения
+        const roleBlocks = [];
+
+        roleBlocks.push(
+          'Добро пожаловать в Ларчик!\n' +
+          '\n' +
+          'Теперь можно войти в Ларчик по ссылке {link}\n' +
+          'В качестве логина используйте Ваш номер телефона.'
+        );
+
+        if (roles.includes('appointments')) {
+          roleBlocks.push(
+            'Вам предоставлен доступ к основному разделу Ларчика — «appointments»: это органайзер для обычной жизни, работы и учёбы.\n' +
+            'А если ваша работа связана с приёмом клиентов — вы массажист, тренер, доктор, косметолог, парикмахер или мастер другого профиля — для вас это ещё и полноценный инструмент ведения записей: расписание сеансов, клиентская база, история приёмов и напоминания о предстоящих встречах.\n' +
+            'На стартовом плане это абсолютно бесплатно.'
+          );
+        }
+        if (roles.includes('pdtr_content')) {
+          roleBlocks.push(
+            'Также вам доступен раздел «База знаний P-DTR». В нём в удобном виде собраны материалы пяти базовых семинаров Школы P-DTR-global (и не только): любой материал легко найти и быстро освежить в памяти.\n' +
+            'Раздел постоянно пополняется. Доступ — только для студентов школы.'
+          );
+        }
+
+        // Блок для всех — в конце письма
+        roleBlocks.push(
+          'Кроме того, вам предоставлен доступ к сервису видеосеминаров: в удобной форме в нём собраны материалы семинаров, которые вы уже прошли. Записи можно пересматривать в любое время и освежать в памяти пройденное.\n' +
+          'Доступ к конкретному семинару, как правило, открывается только для тех, кто посетил семинары очно.'
+        );
+
+        // Подпись — завершает письмо
+        roleBlocks.push('С уважением,\nкоманда Ларчика');
+
+        const emailBody = roleBlocks.join('\n\n');
+
+        await notifyUser(id, {
+          title: '✅ Регистрация одобрена',
+          body: 'Добро пожаловать в Ларчик! Теперь можно войти.\nВ качестве логина используйте Ваш номер телефона.',
+          emailBody,
+          url: '/larchik/login', kind: 'reg_approved', email: true
+        });
+
+        await notifyAdmins({ title: '✅ Регистрация одобрена', body: `${u?.name || 'Без имени'}${u?.phone ? `, ${u.phone}` : ''} — подтверждён, роли: ${roles.join(', ') || '—'}`, kind: 'reg_approved_admin' });
+      } catch (e) {
+        console.error('[NOTIFY ERROR] approve:', e.message);
+      }
+
       res.json({ success: true, message: 'Пользователь подтверждён' });
     } catch (err) {
       console.error('[POST /api/admin/users/:id/approve] Error:', err.message);
@@ -141,12 +196,29 @@ const SUPPORTED_ROLES = [
   router.post('/:id/reject', async (req, res) => {
     try {
       const client = await connectDB();
+      // Сначала — email об отказе (данные юзера нужны до удаления), затем DELETE
+      try {
+        const uq = await client.query('SELECT name, email FROM users WHERE id = $1', [req.params.id]);
+        const u = uq.rows[0];
+        if (u) {
+          await notifyUser(req.params.id, {
+            title: '❌ Заявка на регистрацию отклонена',
+            body: 'К сожалению, ваша заявка на регистрацию в Ларчике отклонена. Если считаете это ошибкой — свяжитесь с администратором.',
+            kind: 'reg_rejected',
+            email: true
+          });
+          await notifyAdmins({ title: '❌ Заявка на регистрацию отклонена', body: `${u.name || 'Без имени'}${u.email ? `, ${u.email}` : ''} — заявка отклонена, пользователь удалён.`, kind: 'reg_rejected_admin' });
+        }
+      } catch (e) {
+        console.error('[NOTIFY ERROR] reject:', e.message);
+      }
+
       const result = await client.query('DELETE FROM users WHERE id = $1 RETURNING id', [req.params.id]);
       
       if (result.rowCount === 0) {
         return res.status(404).json({ success: false, error: 'Пользователь не найден' });
       }
-      
+
       res.json({ success: true, message: 'Пользователь отклонён и удалён' });
     } catch (err) {
       console.error('[POST /api/admin/users/:id/reject] Error:', err.message);
@@ -329,19 +401,6 @@ const SUPPORTED_ROLES = [
          ORDER BY created_at DESC LIMIT 5`, [id]
       );
 
-      // 8. demo_requests (если есть такая таблица)
-      // 👈 Если таблицы demo_requests нет, этот блок можно удалить
-      let demoRequests = [];
-      try {
-        const demoRes = await client.query(
-          `SELECT * FROM demo_requests WHERE user_id = $1 OR phone = $2 ORDER BY created_at DESC LIMIT 5`, 
-          [id, userRes.rows[0].phone]
-        );
-        demoRequests = demoRes.rows;
-      } catch (e) {
-        console.log('Таблица demo_requests не найдена или другая структура');
-      }
-
       // 9. user_settings
       let settings = null;
       try {
@@ -354,7 +413,7 @@ const SUPPORTED_ROLES = [
       }
 
       // 10. Последние 10 уведомлений
-            const notificationsRes = await client.query(
+      const notificationsRes = await client.query(
         `SELECT channel, kind, status, text, created_at 
          FROM appt_notifications 
          WHERE user_id = $1 
