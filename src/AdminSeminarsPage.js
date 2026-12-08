@@ -604,11 +604,11 @@ export default function AdminSeminarsPage() {
             
             {/* Заголовок семинара */}
             <div 
-              style={{ padding: '15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', transition: 'background-color 0.5s', backgroundColor: highlight?.seminarId === seminar.id ? '#fff3cd' : (expandedSeminars[seminar.id] ? '#e3f2fd' : 'white') }}
+              style={{ padding: isMobile ? '10px 12px' : '15px', display: 'flex', flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', alignItems: isMobile ? 'stretch' : 'center', gap: isMobile ? '10px' : '0', cursor: 'pointer', transition: 'background-color 0.5s', backgroundColor: highlight?.seminarId === seminar.id ? '#fff3cd' : (expandedSeminars[seminar.id] ? '#e3f2fd' : 'white') }}
               onClick={() => toggleSeminar(seminar.id)}
             >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 'bold', color: '#0d47a1' }}>
+              <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'flex-start' : 'center', gap: '10px', flex: '1 1 auto', minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 'bold', color: '#0d47a1', minWidth: 0 }}>
                   {expandedSeminars[seminar.id] ? <FaChevronDown /> : <FaChevronRight />}
                   {seminar.title}
                 </div>
@@ -618,9 +618,9 @@ export default function AdminSeminarsPage() {
                   </div>
                 )}
               </div>
-              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: isMobile ? '6px' : '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: isMobile ? 'flex-start' : 'flex-end' }}>
                 {/* В продаже: только готовые семинары видны пользователям и продаются */}
-                <label onClick={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#495057', cursor: 'pointer' }}>
+                <label onClick={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: isMobile ? '11px' : '12px', color: '#495057', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                   <input
                     type="checkbox"
                     checked={!!seminar.ready_for_sale}
