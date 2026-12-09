@@ -1,6 +1,8 @@
 // VideoFragmentsPanel.js — таймкоды фрагментов видео в карточке семинара
 import React, { useState, useEffect, useCallback } from 'react';
 import API_URL from './config/api';
+import { FragmentPlayer } from './SeminarsViewPage';
+
 
 // fmt — секунды → строка «мм:сс» для показа в полях ввода
 const fmt = (s) => (s == null ? '' :
@@ -14,6 +16,54 @@ const parse = (str) => {
   return p.length === 2 ? p[0] * 60 + p[1] : p[0] * 3600 + p[1] * 60 + (p[2] || 0);
 };
 
+
+// TimeCodeInput — поле таймкода «мм:сс» с автоформатированием и стрелками ±1 сек.
+// Голые цифры на выходе из поля превращаются в «мм:сс»: «1230» → «12:30», «5» → «00:05».
+// Стрелки ▲/▼ (и клавиши ↑/↓ в поле) меняют значение на 1 секунду; ниже нуля не уходит.
+function TimeCodeInput({ value, onChange, placeholder = 'мм:сс' }) {
+  // normalize — приводит ввод к каноническому виду: с двоеточиями дополняем нулями,
+  // без двоеточий трактуем как ммсс (3–4 цифры) или просто секунды (1–2 цифры)
+  const normalize = (str) => {
+    if (!str) return '';
+    const cleaned = str.replace(/[^\d:]/g, '');
+    if (cleaned.includes(':')) {
+      return cleaned.split(':').map(p => p.padStart(2, '0')).join(':');
+    }
+    if (cleaned.length <= 2) return `00:${cleaned.padStart(2, '0')}`;
+    if (cleaned.length <= 4) return `${cleaned.slice(0, -2).padStart(2, '0')}:${cleaned.slice(-2)}`;
+    // 5+ цифр — понимаем как ччммсс: «10130» → «01:01:30»
+    return `${cleaned.slice(0, -4).padStart(2, '0')}:${cleaned.slice(-4, -2).padStart(2, '0')}:${cleaned.slice(-2)}`;
+  };
+
+  const step = (delta) => {
+    const secs = parse(value);
+    onChange(fmt(Math.max(0, (secs == null ? 0 : secs) + delta)));
+  };
+
+  const arrowBtnStyle = { padding: '0 4px', fontSize: '9px', lineHeight: '12px', background: '#e9ecef', color: '#495057', border: '1px solid #ced4da', borderRadius: '3px', cursor: 'pointer' };
+
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+      <input
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        onBlur={() => onChange(normalize(value))}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp') { e.preventDefault(); step(1); }
+          if (e.key === 'ArrowDown') { e.preventDefault(); step(-1); }
+        }}
+        placeholder={placeholder}
+        style={{ width: '70px' }}
+      />
+      <span style={{ display: 'inline-flex', flexDirection: 'column', gap: '1px' }}>
+        <button type="button" onClick={() => step(1)} title="+1 секунда" style={arrowBtnStyle}>▲</button>
+        <button type="button" onClick={() => step(-1)} title="−1 секунда" style={arrowBtnStyle}>▼</button>
+      </span>
+    </span>
+  );
+}
+
+
 // VideoFragmentsPanel — панель управления фрагментами всех видео, привязанных к карточке.
 // У каждого видео свой блок, внутри блока — сколько угодно фрагментов (строк таймкодов).
 // fragments — массив всех фрагментов карточки; drafts — черновики полей по id фрагмента.
@@ -23,6 +73,16 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
   const [fragments, setFragments] = useState([]); // все фрагменты карточки
   const [drafts, setDrafts] = useState({}); // { [fragmentId]: {start, end, thumb} }
   const [savingId, setSavingId] = useState(null); // какой фрагмент сейчас сохраняется
+  const [viewingMedia, setViewingMedia] = useState(null); // { media, fragment } — открыт в FragmentPlayer
+
+  // Esc закрывает просмотрщик фрагмента
+  useEffect(() => {
+    if (!viewingMedia) return;
+    const onKey = (e) => { if (e.key === 'Escape') setViewingMedia(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [viewingMedia]);
+
 
   // load — тянет привязанные видео и все фрагменты карточки; черновики полей —
   // из существующих значений (только для фрагментов, у которых черновик ещё не заводили)
@@ -126,13 +186,22 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
                 <div key={f.id} style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', padding: '6px 0' }}>
                   {/* Нумерация — порядок тот же, что на витрине (по таймкоду начала) */}
                   <div style={{ fontWeight: 'bold', color: '#007bff', minWidth: '32px', textAlign: 'center' }}>№{idx + 1}</div>
-                  <label>Начало: <input value={d.start || ''} onChange={e => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], start: e.target.value } }))} placeholder="мм:сс" style={{ width: '70px' }} /></label>
-                  <label>Конец: <input value={d.end || ''} onChange={e => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], end: e.target.value } }))} placeholder="мм:сс" style={{ width: '70px' }} /></label>
-                  <label>Скрин: <input value={d.thumb || ''} onChange={e => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], thumb: e.target.value } }))} placeholder="мм:сс" style={{ width: '70px' }} /></label>
+                  <span>Начало: <TimeCodeInput value={d.start || ''} onChange={v => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], start: v } }))} /></span>
+                  <span>Конец: <TimeCodeInput value={d.end || ''} onChange={v => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], end: v } }))} /></span>
+                  <span>Скрин: <TimeCodeInput value={d.thumb || ''} onChange={v => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], thumb: v } }))} /></span>
                   {/* скрин показывается, когда заполнен таймкод «Скрин»;
                       картинка тянется с бэкенда — /api/video/thumb/:fragmentId/:time, там же ленивая генерация ffmpeg */}
                   {parse(d.thumb) != null && (
-                    <img src={`${API_URL}/api/video/thumb/${f.id}/${parse(d.thumb)}`} alt="" style={{ height: '180px', borderRadius: '4px', border: '1px solid #ddd' }} />
+                    <img
+                      src={`${API_URL}/api/video/thumb/${f.id}/${parse(d.thumb)}`}
+                      alt=""
+                      onClick={() => setViewingMedia({
+                        media: v,
+                        fragment: { start_time: parse(d.start) ?? 0, end_time: parse(d.end) }
+                      })}
+                      title="Клик — просмотреть фрагмент видео"
+                      style={{ height: '180px', borderRadius: '4px', border: '1px solid #ddd', cursor: 'pointer' }}
+                    />
                   )}
                   <button onClick={() => save(f.id)} disabled={savingId === f.id} style={{ padding: '6px 12px', background: '#007bff', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
                     {savingId === f.id ? '...' : 'Сохранить'}
@@ -149,6 +218,16 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
           </div>
         );
       })}
+
+      {/* Просмотр фрагмента — реюз FragmentPlayer с витрины семинаров */}
+      {viewingMedia && viewingMedia.media.file_type === 'video' && (
+        <FragmentPlayer
+          media={viewingMedia.media}
+          fragment={viewingMedia.fragment}
+          onClose={() => setViewingMedia(null)}
+        />
+      )}
     </div>
   );
 }
+

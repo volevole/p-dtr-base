@@ -62,7 +62,7 @@ const MediaPlaceholder = ({ height, fontSize }) => (
 // FragmentPlayer — плеер фрагмента: старт с «Начала», стоп на «Конце»,
 // переключатель «Фрагмент / Целиком» — без перезагрузки видео.
 // Показывает описание медиа и мета-инфу (размер, дата) — вместо имени файла
-function FragmentPlayer({ media, fragment, onClose }) {
+export function FragmentPlayer({ media, fragment, onClose }) {
   const [full, setFull] = useState(false);
   const videoRef = useRef(null);
 

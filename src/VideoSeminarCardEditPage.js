@@ -205,6 +205,9 @@ function CardEditPage() {
           </div>
 
           <VideoFragmentsPanel cardId={id} refreshKey={mediaVersion} />
+            <div style={{ textAlign: 'right'}}>
+              <Link to="/admin/seminars" state={backState}>НАЗАД</Link>
+            </div>
         </>
       )}
     </div>

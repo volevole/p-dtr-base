@@ -10,8 +10,7 @@ function AllMediaPage() {
   const [mediaFiles, setMediaFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('');
-  const [selectedMedia, setSelectedMedia] = useState(null);
-  const [showViewer, setShowViewer] = useState(false);
+  const [selectedMedia, setSelectedMedia] = useState(null);  
   const [updatingLinks, setUpdatingLinks] = useState(false);
   const [updatingPreviews, setUpdatingPreviews] = useState(false);
   const [updatingItemId, setUpdatingItemId] = useState(null);
@@ -30,6 +29,16 @@ function AllMediaPage() {
   const [cleaningStorage, setCleaningStorage] = useState(false);
   const [connectionsModal, setConnectionsModal] = useState(null);
   // формат: { fileName, items: null | [...], error }
+  const [viewerItem, setViewerItem] = useState(null); // что сейчас открыто в просмотрщике
+
+  // Esc закрывает просмотрщик
+  useEffect(() => {
+    if (!viewerItem) return;
+    const onKey = (e) => { if (e.key === 'Escape') setViewerItem(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [viewerItem]);
+
 
 
 
@@ -1199,10 +1208,10 @@ function AllMediaPage() {
         </div>
       )}
 
-      {showViewer && selectedMedia && (
-        <div style={modalStyle} onClick={() => setShowViewer(false)}>
+      {selectedMedia && (
+        <div style={modalStyle} onClick={() => setSelectedMedia(null)}>
           <div style={modalContentStyle} onClick={e => e.stopPropagation()}>
-            <button onClick={() => setShowViewer(false)} style={closeButtonStyle}>×</button>
+            <button onClick={() => setSelectedMedia(null)} style={closeButtonStyle}>×</button>
             <MediaViewer media={selectedMedia} />
           </div>
         </div>
