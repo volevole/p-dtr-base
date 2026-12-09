@@ -434,8 +434,7 @@ const SUPPORTED_ROLES = [
           appointments: apptsRes.rows,
           authLogs: authLogsRes.rows,
           sessions: sessionsRes.rows,
-          notifications: notificationsRes.rows,
-          demoRequests,
+          notifications: notificationsRes.rows,          
           settings
         }
       });
