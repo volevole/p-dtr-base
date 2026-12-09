@@ -161,6 +161,41 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
     }
   };
 
+    // handleStartChange — ввод «Начало»; если Конец и Скрин ещё пустые,
+  // сразу подставляет Конец = Начало + 5 сек, Скрин = Начало + 2 сек
+  const handleStartChange = (f, value) => {
+    setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], start: value } }));
+
+    // подсказываем только в пустую строку: если Конец или Скрин уже заполнены —
+    // не вмешиваемся, чтобы не затирать ручные правки при редактировании Начала
+    const d = drafts[f.id] || {};
+    if (d.end || d.thumb) return;
+
+    // значение должно быть дописано до конца — «мм:сс» или «чч:мм:сс».
+    // Иначе во время набора «02:1» подставились бы Конец/Скрин от промежуточного
+    // значения и потом уже не пересчитались бы
+    if (!/^\d{1,2}:\d{2}(:\d{2})?$/.test(value)) return;
+    const secs = parse(value);
+    if (secs == null) return;
+
+    setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], end: fmt(secs + 5), thumb: fmt(secs + 2) } }));
+  };
+
+    // handleThumbChange — ввод «Скрин»; если Конец задан и оказался меньше Скрина,
+  // поднимаем Конец = Скрин + 1 сек. Срабатывает только когда Скрин перешагнул Конец:
+  // уменьшение Скрина и ручная правка Конца не трогаются
+  const handleThumbChange = (f, value) => {
+    setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], thumb: value } }));
+
+    const d = drafts[f.id] || {};
+    const thumb = parse(value);
+    const end = parse(d.end);
+    if (thumb == null || end == null) return; // Конец пустой — ограничивать нечем
+    if (thumb > end) {
+      setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], end: fmt(thumb + 1) } }));
+    }
+  };
+
   return (
     <div style={{ marginTop: '20px', borderTop: '2px solid #dee2e6', paddingTop: '15px' }}>
       <h4>Фрагменты видео (таймкоды и скрины)</h4>
@@ -186,9 +221,9 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
                 <div key={f.id} style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', padding: '6px 0' }}>
                   {/* Нумерация — порядок тот же, что на витрине (по таймкоду начала) */}
                   <div style={{ fontWeight: 'bold', color: '#007bff', minWidth: '32px', textAlign: 'center' }}>№{idx + 1}</div>
-                  <span>Начало: <TimeCodeInput value={d.start || ''} onChange={v => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], start: v } }))} /></span>
+                  <span>Начало: <TimeCodeInput value={d.start || ''} onChange={v => handleStartChange(f, v)} /></span>
                   <span>Конец: <TimeCodeInput value={d.end || ''} onChange={v => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], end: v } }))} /></span>
-                  <span>Скрин: <TimeCodeInput value={d.thumb || ''} onChange={v => setDrafts(p => ({ ...p, [f.id]: { ...p[f.id], thumb: v } }))} /></span>
+                  <span>Скрин: <TimeCodeInput value={d.thumb || ''} onChange={v => handleThumbChange(f, v)} /></span>
                   {/* скрин показывается, когда заполнен таймкод «Скрин»;
                       картинка тянется с бэкенда — /api/video/thumb/:fragmentId/:time, там же ленивая генерация ffmpeg */}
                   {parse(d.thumb) != null && (
