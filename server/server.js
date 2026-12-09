@@ -5004,8 +5004,8 @@ app.get('/api/media-file/:id', async (req, res) => {
   });
 
   // DELETE /api/yandex/file — удалить файл с Яндекс.Диска по пути
-  app.delete('/api/yandex/file', async (req, res) => {
-    const { path } = req.query;
+  app.delete('/api/yandex/file', requireAuth, async (req, res) => {
+    const { path, permanently } = req.query;
     const YANDEX_TOKEN = process.env.YANDEX_TOKEN;    
     
     
@@ -5029,16 +5029,18 @@ app.get('/api/media-file/:id', async (req, res) => {
         cleanPath = cleanPath.substring(1);
       }
       console.log('[DELETE /api/yandex/file] Clean path:', cleanPath);
-      
+
+      // По умолчанию — в корзину; безвозвратно только при явно переданном permanently=true
+      const perm = permanently === 'true';      
       const response = await fetch(
-        `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(cleanPath)}&permanently=true`,
+         `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(cleanPath)}&permanently=${perm}`,
         {
           method: 'DELETE',
           headers: {
             'Authorization': `OAuth ${YANDEX_TOKEN}`
           }
         }
-      );
+      );      
       
       console.log('[DELETE /api/yandex/file] Yandex response status:', response.status);
       

@@ -132,7 +132,8 @@ function AllMediaPage() {
     try {
       // 1. Получаем public_url через наш эндпоинт
       const response = await fetch(
-        `${API_URL}/api/yandex/file-preview?path=${encodeURIComponent(file.path)}`
+        `${API_URL}/api/yandex/file?path=${encodeURIComponent(file.path)}&permanently=false`,
+        { method: 'DELETE' }
       );
       const data = await response.json();
       

@@ -4,7 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import { useMediaManager } from './hooks/useMediaManager';
 import { MediaList } from './MediaList';
 import MediaViewer from './MediaViewer';
-import API_URL, { config } from './config/api'
+import API_URL, { config } from './config/api';
+import useEscClose from './hooks/useEscClose';
 
 
 console.log('[MediaManager] YANDEX_DISK_MODE from config:', config.YANDEX_DISK_MODE);
@@ -97,8 +98,9 @@ function MediaManager({
     if (debugEndRef.current && autoScrollDebug) {
       debugEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [debugMessages, autoScrollDebug]);
+  }, [debugMessages, autoScrollDebug]);  
 
+  
   // Обработчик клика по кнопке "Показать/скрыть отладку"
   const handleToggleDebugPanel = () => {
     setShowDebugPanel(!showDebugPanel);
@@ -241,6 +243,49 @@ function MediaManager({
     }
   }, [searchTerm, selectedFileType, showAddMediaModal]);
 
+  const [copiedPath, setCopiedPath] = useState(null);
+  const [deletingImportPath, setDeletingImportPath] = useState(null);
+
+  const handleCopyName = async (f) => {
+    try {
+      await navigator.clipboard.writeText(f.name);
+      setCopiedPath(f.path);
+      setTimeout(() => setCopiedPath((p) => (p === f.path ? null : p)), 2000);
+    } catch (e) {
+      //clipboard может быть недоступен — очень редкий случай
+      setImportHint('Не удалось скопировать имя: ' + e.message);
+    }
+  };
+
+ const handleDeleteYadiskFile = async (f) => {
+  const msg = f.status === 'linked'
+    ? `Файл привязан к ${f.linked_count} сущн. Всё равно удалить «${f.name}» с Я.Диска? Файл попадёт в корзину Я.Диска.`
+    : f.status === 'imported'
+      ? `Файл есть в базе, но не привязан. Удалить «${f.name}» с Я.Диска? Запись в базе останется, файл попадёт в корзину Я.Диска.`
+      : `Удалить «${f.name}» с Я.Диска? Файл попадёт в корзину Я.Диска — можно восстановить.`;
+  if (!window.confirm(msg)) return;
+
+  setDeletingImportPath(f.path);
+  try {
+    const res = await fetch(`${API_URL}/api/yandex/file?path=${encodeURIComponent(f.path)}&permanently=false`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    // убираем файл из списка сразу — он больше не актуален
+    setImportFiles((prev) => prev.filter((x) => x.path !== f.path));
+    if (selectedImportPath === f.path) setSelectedImportPath(null);
+    setImportHint(`Файл «${f.name}» удалён с Я.Диска (в корзине Я.Диска)`);
+  } catch (e) {
+    setImportHint('Не удалось удалить файл с Я.Диска: ' + e.message);
+  } finally {
+    setDeletingImportPath(null);
+  }
+};
+
 
 // --- Состояние для импорта с Я.Диска ---
 const [showImportModal, setShowImportModal] = useState(false);
@@ -250,6 +295,13 @@ const [loadingImport, setLoadingImport] = useState(false);
 const [selectedImportPath, setSelectedImportPath] = useState(null);
 const [importDescription, setImportDescription] = useState('');
 const [importing, setImporting] = useState(false);
+
+// внутри компонента:
+  const closeImportModal = () => {
+    setShowImportModal(false);
+    setSelectedImportPath(null);
+  };
+  useEscClose(closeImportModal, showImportModal);
 
 const loadImportFiles = async () => {
   try {
@@ -1320,100 +1372,141 @@ const renderMediaContent = () => {
         </div>
       )}
 
-      {/* Модальное окно импорт медиа с Я-Диска */}
-      {showImportModal && (
-      <div style={{
-        position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-        backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1000,
-        display: 'flex', alignItems: 'center', justifyContent: 'center'
-      }}>
-        <div style={{ backgroundColor: 'white', borderRadius: '8px', padding: '20px', maxWidth: '600px', width: '90%', maxHeight: '80vh', overflowY: 'auto' }}>
-          <h3>Файлы в папке «{entityType}-app» на Я.Диске</h3>
-          <p style={{ color: '#666', fontSize: '13px' }}>            
-            Загрузите большой файл через приложение Я.Диска в папку <b>{entityType}-app</b>, затем выберите его здесь.
-            Файл будет опубликован, внесён в базу и привязан к сущности, затем (если окажется нужным) перемещён в рабочую папку.
-          </p>
-          <div style={{ fontSize: '11px', color: '#666', marginBottom: '10px', display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
-            <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#fff', border: '1px solid #ccc', marginRight: '4px' }}></span>новый файл</span>
-            <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#f6f6f6', border: '1px solid #ccc', marginRight: '4px' }}></span>в базе, не привязан</span>
-            <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#e9ecef', border: '1px solid #ccc', marginRight: '4px' }}></span>уже привязан</span>
-          </div>
-
-          {importHint && <div style={{ color: '#856404', backgroundColor: '#fff3cd', padding: '10px', borderRadius: '4px', marginBottom: '10px' }}>{importHint}</div>}
-          {loadingImport ? (
-            <div>Загрузка списка...</div>
-          ) : importFiles.length === 0 ? (
-            <div style={{ color: '#666' }}>Папка пуста.</div>
-          ) : (
-            importFiles.map(f => {
-              // Цвет строки по статусу файла: белый — новенький, светло-серый — уже в базе,
-              // тусклый — привязан к сущностям. Выбор не блокируем.
-              const bg =
-                f.status === 'linked' ? '#e9ecef' :
-                f.status === 'imported' ? '#f6f6f6' : 'transparent';
-              const nameColor = f.status === 'linked' ? '#868e96' : '#212529';
-              return (
-                <div key={f.path}
-                  style={{
-                    padding: '8px', borderBottom: '1px solid #eee',
-                    display: 'flex', alignItems: 'center', gap: '10px',
-                    backgroundColor: selectedImportPath === f.path ? '#e9f7fe' : bg,
-                    cursor: 'pointer'
-                  }}
-                  onClick={() => setSelectedImportPath(f.path)}
-                >
-                  <input type="radio" checked={selectedImportPath === f.path} onChange={() => setSelectedImportPath(f.path)} />
-                  {/* Превью с Я.Диска: фото и видео — картинка, остальное — иконка файла */}
-                  {f.preview ? (
-                    <img src={f.preview} alt=""
-                      style={{ width: '56px', height: '42px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0, backgroundColor: '#f1f3f5' }} />
-                  ) : (
-                    <div style={{ width: '56px', height: '42px', borderRadius: '4px', flexShrink: 0, backgroundColor: '#f1f3f5', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px' }}>
-                      📄
-                    </div>
-                  )}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 'bold', fontSize: '13px', color: nameColor, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</div>
-                    <div style={{ fontSize: '11px', color: '#666' }}>
-                      {f.media_type || f.mime_type || 'файл'} · {formatFileSize(f.size)}
-                      {f.modified && ` · ${new Date(f.modified).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`}
-                    </div>
-                  </div>
-                  {f.status === 'linked' && (
-                    <div style={{ fontSize: '11px', color: '#868e96', whiteSpace: 'nowrap', flexShrink: 0 }}>
-                      привязан ×{f.linked_count}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-
-          <div style={{ marginTop: '10px' }}>
-            <input
-              type="text"
-              placeholder="Описание (необязательно)"
-              value={importDescription}
-              onChange={(e) => setImportDescription(e.target.value)}
-              style={{ width: '100%', padding: '8px' }}
-            />
-          </div>
-
-          <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '15px' }}>
-            <button onClick={() => { setShowImportModal(false); setSelectedImportPath(null); }} style={{ padding: '8px 16px' }}>
-              Отмена
-            </button>
-            <button
-              onClick={handleImportCreate}
-              disabled={!selectedImportPath || importing}
-              style={{ padding: '8px 16px', backgroundColor: importing || !selectedImportPath ? '#6c757d' : '#17a2b8', color: 'white', border: 'none', borderRadius: '4px', cursor: importing || !selectedImportPath ? 'not-allowed' : 'pointer' }}
-            >
-              {importing ? 'Создание...' : 'Создать и привязать'}
-            </button>
-          </div>
-        </div>
+{/* Модальное окно импорт медиа с Я-Диска */}
+{showImportModal && (
+  <div style={{
+    position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1000,
+    display: 'flex', alignItems: 'center', justifyContent: 'center'
+  }}
+    onClick={closeImportModal}
+  >
+    <div style={{
+      backgroundColor: 'white', borderRadius: '8px', padding: '20px',
+      maxWidth: '600px', width: '90%', maxHeight: '80vh',
+      display: 'flex', flexDirection: 'column'
+    }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <h3>Файлы в папке «{entityType}-app» на Я.Диске</h3>
+      <p style={{ color: '#666', fontSize: '13px', margin: '0 0 10px' }}>
+        Загрузите большой файл через приложение Я.Диска в папку <b>{entityType}-app</b>, затем выберите его здесь.
+        Файл будет опубликован, внесён в базу и привязан к сущности, затем (если окажется нужным) перемещён в рабочую папку.
+      </p>
+      <div style={{ fontSize: '11px', color: '#666', marginBottom: '10px', display: 'flex', gap: '14px', flexWrap: 'wrap', flexShrink: 0 }}>
+        <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#fff', border: '1px solid #ccc', marginRight: '4px' }}></span>новый файл</span>
+        <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#f6f6f6', border: '1px solid #ccc', marginRight: '4px' }}></span>в базе, не привязан</span>
+        <span><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#e9ecef', border: '1px solid #ccc', marginRight: '4px' }}></span>уже привязан</span>
       </div>
-    )}
+
+      {importHint && <div style={{ color: '#856404', backgroundColor: '#fff3cd', padding: '10px', borderRadius: '4px', marginBottom: '10px', flexShrink: 0 }}>{importHint}</div>}
+
+      {/* Скроллится только список — описание и кнопки всегда на виду */}
+      <div style={{ overflowY: 'auto', flex: 1, minHeight: 0 }}>
+        {loadingImport ? (
+          <div>Загрузка списка...</div>
+        ) : importFiles.length === 0 ? (
+          <div style={{ color: '#666' }}>Папка пуста.</div>
+        ) : (
+          importFiles.map(f => {
+            // Цвет строки по статусу файла: белый — новенький, светло-серый — уже в базе,
+            // тусклый — привязан к сущностям. Выбор не блокируем.
+            const bg =
+              f.status === 'linked' ? '#e9ecef' :
+              f.status === 'imported' ? '#f6f6f6' : 'transparent';
+            const nameColor = f.status === 'linked' ? '#868e96' : '#212529';
+            return (
+              <div key={f.path}
+                style={{
+                  padding: '8px', borderBottom: '1px solid #eee',
+                  display: 'flex', alignItems: 'center', gap: '10px',
+                  backgroundColor: selectedImportPath === f.path ? '#e9f7fe' : bg,
+                  cursor: 'pointer'
+                }}
+                onClick={() => setSelectedImportPath(f.path)}
+              >
+                <input type="radio" checked={selectedImportPath === f.path} onChange={() => setSelectedImportPath(f.path)} />
+                {/* Превью с Я.Диска: фото и видео — картинка, остальное — иконка файла */}
+                {f.preview ? (
+                  <img src={f.preview} alt=""
+                    style={{ width: '56px', height: '42px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0, backgroundColor: '#f1f3f5' }} />
+                ) : (
+                  <div style={{ width: '56px', height: '42px', borderRadius: '4px', flexShrink: 0, backgroundColor: '#f1f3f5', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px' }}>
+                    📄
+                  </div>
+                )}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  {/* Полное имя в подсказке при наведении; клик — копирует имя в буфер */}
+                  <div
+                    title={f.name}
+                    onClick={(e) => { e.stopPropagation(); handleCopyName(f); }}
+                    style={{
+                      fontWeight: 'bold', fontSize: '13px', color: nameColor,
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      cursor: 'copy'
+                    }}
+                  >
+                    {f.name}
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#666' }}>
+                    {copiedPath === f.path && (
+                      <span style={{ color: '#2b8a3e', fontWeight: 'bold' }}>имя скопировано ✓ · </span>
+                    )}
+                    {f.media_type || f.mime_type || 'файл'} · {formatFileSize(f.size)}
+                    {f.modified && ` · ${new Date(f.modified).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`}
+                  </div>
+                </div>
+                {f.status === 'linked' && (
+                  <div style={{ fontSize: '11px', color: '#868e96', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    привязан ×{f.linked_count}
+                  </div>
+                )}
+                {/* Удалить с Я.Диска: с подтверждением, файл уходит в корзину Я.Диска */}
+                <button
+                  onClick={(e) => { e.stopPropagation(); handleDeleteYadiskFile(f); }}
+                  disabled={deletingImportPath === f.path}
+                  title="Удалить файл с Я.Диска (попадёт в корзину Я.Диска)"
+                  style={{
+                    padding: '4px 8px', flexShrink: 0, fontSize: '14px', lineHeight: 1,
+                    border: '1px solid #dee2e6', borderRadius: '4px', background: 'white',
+                    cursor: deletingImportPath === f.path ? 'wait' : 'pointer',
+                    opacity: deletingImportPath === f.path ? 0.5 : 1
+                  }}
+                >
+                  {deletingImportPath === f.path ? '…' : '🗑'}
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div style={{ marginTop: '10px', flexShrink: 0 }}>
+        <input
+          type="text"
+          placeholder="Описание (необязательно)"
+          value={importDescription}
+          onChange={(e) => setImportDescription(e.target.value)}
+          style={{ width: '100%', padding: '8px' }}
+        />
+      </div>
+
+      <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '15px', flexShrink: 0 }}>
+        <button onClick={closeImportModal} style={{ padding: '8px 16px' }}>
+          Отмена
+        </button>
+        <button
+          onClick={handleImportCreate}
+          disabled={!selectedImportPath || importing}
+          style={{ padding: '8px 16px', backgroundColor: importing || !selectedImportPath ? '#6c757d' : '#17a2b8', color: 'white', border: 'none', borderRadius: '4px', cursor: importing || !selectedImportPath ? 'not-allowed' : 'pointer' }}
+        >
+          {importing ? 'Создание...' : 'Создать и привязать'}
+        </button>
+      </div>
+    </div>
+  </div>
+)}
+
 
 
       {/* Модальное окно для добавления существующего медиа */}
