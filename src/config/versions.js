@@ -1,5 +1,10 @@
 // src/config/versions.js
-export const APP_VERSIONS = [  
+export const APP_VERSIONS = [ 
+  {
+    version: '1.0.33',
+    date: '2026-12-09T14:30:00+03:00',
+    description: 'Превью файлов Я.Диска не открывались на проде (403 в модалке импорта): в теле ответа — «Invalid Referer», Я.Диск проверяет заголовок Referer у preview-ссылок и блокирует запросы с внешнего домена; на localhost реферер не мешал, поэтому прод казался сломанным при рабочем коде. Решение: <meta name="referrer" content="no-referrer"> в index.html — браузер перестаёт отправлять Referer со страницы, действует на все места с превью Я.Диска разом (модалка импорта, миниатюры AllMedia, витрина); куки и авторизация не затронуты. Просмотр PDF больше не зависит от внешнего CDN: pdf.worker.min.mjs (pdfjs-dist@6.3.289) скачан в public/, workerSrc в MediaViewer.js и TestRefreshLinks.js заменён с unpkg.com на локальный файл; при будущем обновлении pdfjs-dist перекачать pdf.worker.min.mjs той же версии.'
+  }, 
     {
     version: '1.0.32',
     date: '2026-12-09T12:47:00+03:00',

@@ -1330,7 +1330,7 @@ const renderMediaContent = () => {
         <div style={{ backgroundColor: 'white', borderRadius: '8px', padding: '20px', maxWidth: '600px', width: '90%', maxHeight: '80vh', overflowY: 'auto' }}>
           <h3>Файлы в папке «{entityType}-app» на Я.Диске</h3>
           <p style={{ color: '#666', fontSize: '13px' }}>            
-            «Загрузите большой файл через приложение Я.Диска в папку <b>{entityType}-app</b>, затем выберите его здесь.
+            Загрузите большой файл через приложение Я.Диска в папку <b>{entityType}-app</b>, затем выберите его здесь.
             Файл будет опубликован, внесён в базу и привязан к сущности, затем (если окажется нужным) перемещён в рабочую папку.
           </p>
           <div style={{ fontSize: '11px', color: '#666', marginBottom: '10px', display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
