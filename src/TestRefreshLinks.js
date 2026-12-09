@@ -9,7 +9,7 @@ import API_URL from './config/api';
 // Worker для pdf.js — через CDN (не требует копирования файла)
 //pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 // берём своё, а не внешнее
-pdfjs.GlobalWorkerOptions.workerSrc = `${process.env.PUBLIC_URL}/pdf.worker.min.mjs`;
+pdfjs.GlobalWorkerOptions.workerSrc = `${process.env.PUBLIC_URL}/pdf.worker.min.js`;
 
 function TestRefreshLinks() {
   // Получаем ID из URL параметра (работает в любом случае)
