@@ -134,11 +134,14 @@ const startNotificationCron = () => {
     const DEBUG = process.env.NOTIFY_DEBUG === 'true';
     const client = await connectDB();
     try {
-      // Сверка часов: если JS-время и время базы расходятся — все окна едут,
-      // и это сразу видно в логе
-      const nowInfo = await client.query("SELECT NOW()::text AS db_now, current_setting('TimeZone') AS db_tz");
-      const jsNow = new Date().toLocaleString('ru-RU', { timeZone: TZ });
-      console.log(`\n⏰ [NOTIFY] Тик. JS: ${jsNow} | DB: ${nowInfo.rows[0].db_now} (tz: ${nowInfo.rows[0].db_tz})`);
+      // Сверка часов — раз в час (на минуте 00), чтобы не захламлять лог каждую минуту.
+      // getMinutes() не зависит от смещения таймзоны, пока оно кратно часу (у нас +3) —
+      // минута «00» наступает одновременно и по серверному времени, и по московскому
+      if (new Date().getMinutes() === 0) {
+        const nowInfo = await client.query("SELECT NOW()::text AS db_now, current_setting('TimeZone') AS db_tz");
+        const jsNow = new Date().toLocaleString('ru-RU', { timeZone: TZ });
+        console.log(`\n⏰ [NOTIFY] Сверка часов. JS: ${jsNow} | DB: ${nowInfo.rows[0].db_now} (tz: ${nowInfo.rows[0].db_tz})`);
+      }
       // Для каждого «лида» (за 60, 15, 5 мин) считаем свой момент напоминания:
       // appointment_date - buffer_before - lead_minutes.
       // Сравниваем минуты через date_trunc, чтобы миллисекунды NOW() не съедали окно.
