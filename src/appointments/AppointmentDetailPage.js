@@ -166,7 +166,7 @@ export default function AppointmentDetailPage() {
 
       const data = await res.json();
       if (data.success) {
-        alert('✅ ${labels.title} сохранена');  //Карточка приёма
+        alert(`✅ ${labels.title} сохранена`);  //Карточка приёма
       } else {
         setError(data.error);
       }

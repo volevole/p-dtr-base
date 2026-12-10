@@ -204,6 +204,19 @@ const LocationAndBuffers = ({ locations, selectedLocationId, onLocationChange, b
 
 // 👈 Компонент напоминаний
 const RemindersField = ({ value, onChange, defaultLeadMinutes }) => {
+  // Чинит «галочки стоят, а в БД NULL»: пока value — null, чекбоксы рисуются
+  // по defaultLeadMinutes, но состояние родителя остаётся null и уходит в базу.
+  // Один раз при открытии модалки материализуем дефолт в состояние родителя —
+  // дальше показ и сохранённое значение всегда совпадают
+  useEffect(() => {
+    if ((value === null || value === undefined) &&
+        Array.isArray(defaultLeadMinutes) && defaultLeadMinutes.length > 0) {
+      onChange(defaultLeadMinutes);
+    }
+    // намеренно только при монтировании: повторный прогон затирал бы выбор пользователя
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  
   return (
     <div style={{ marginBottom: '15px' }}>
       <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px', fontWeight: 'bold', color: '#0056b3' }}>

@@ -131,8 +131,14 @@ const startNotificationCron = () => {
   }
 
   cron.schedule('* * * * *', async () => {
+    const DEBUG = process.env.NOTIFY_DEBUG === 'true';
     const client = await connectDB();
     try {
+      // Сверка часов: если JS-время и время базы расходятся — все окна едут,
+      // и это сразу видно в логе
+      const nowInfo = await client.query("SELECT NOW()::text AS db_now, current_setting('TimeZone') AS db_tz");
+      const jsNow = new Date().toLocaleString('ru-RU', { timeZone: TZ });
+      console.log(`\n⏰ [NOTIFY] Тик. JS: ${jsNow} | DB: ${nowInfo.rows[0].db_now} (tz: ${nowInfo.rows[0].db_tz})`);
       // Для каждого «лида» (за 60, 15, 5 мин) считаем свой момент напоминания:
       // appointment_date - buffer_before - lead_minutes.
       // Сравниваем минуты через date_trunc, чтобы миллисекунды NOW() не съедали окно.
@@ -154,8 +160,8 @@ const startNotificationCron = () => {
             '{}'
           ) AS specializations
         FROM appointments a
-        JOIN users u ON u.id = a.master_id
-        JOIN unnest($1::int[]) AS n(lead_minutes) ON true
+        JOIN users u ON u.id = a.master_id        
+        JOIN LATERAL unnest(COALESCE(a.notification_lead_minutes, $1::int[])) AS n(lead_minutes) ON true
         LEFT JOIN appt_clients   c ON c.id = a.client_id
         LEFT JOIN appt_services  s ON s.id = a.service_id
         LEFT JOIN appt_locations l ON l.id = a.location_id
@@ -170,6 +176,26 @@ const startNotificationCron = () => {
 
       const result = await client.query(query, [DEFAULT_LEAD_MINUTES]);
       console.log(`[NOTIFY] ${new Date().toLocaleTimeString('ru-RU')}: к отправке найдено приёмов: ${result.rowCount}`);
+
+      if (DEBUG) {
+        // Все запланированные приёмы в окне −1ч..+3ч с их моментами напоминания:
+        // видно, какой лид должен сработать в какую минуту и почему тик его не взял
+        const dbg = await client.query(`
+          SELECT a.id, a.appointment_date::text AS appt, a.buffer_before_minutes,
+                 a.notification_lead_minutes,
+                 (a.appointment_date
+                  - COALESCE(a.buffer_before_minutes, 0) * interval '1 minute'
+                  - 60 * interval '1 minute')::text AS moment_60
+          FROM appointments a
+          WHERE a.status = 'scheduled'
+            AND a.appointment_date BETWEEN NOW() - interval '1 hour' AND NOW() + interval '3 hours'
+          ORDER BY a.appointment_date
+        `);
+        console.log(`[NOTIFY][DEBUG] Приёмы в окне −1ч..+3ч: ${dbg.rowCount}`);
+        for (const r of dbg.rows) {
+          console.log(`  • ${r.id.slice(0, 8)}: приём ${r.appt}, буфер ${r.buffer_before_minutes}, лиды в БД: ${JSON.stringify(r.notification_lead_minutes)}, момент(60): ${r.moment_60}`);
+        }
+      }
 
       for (const appt of result.rows) {
         // Правило повтора: шлём, только если по этому приёму и этому лиду
@@ -189,6 +215,7 @@ const startNotificationCron = () => {
           console.log(`[NOTIFY] Приём ${appt.id} (lead ${appt.lead_minutes} мин): отправка была в последние 5 минут — пропуск`);
           continue;
         }
+        console.log(`[NOTIFY] Приём ${appt.id} (lead ${appt.lead_minutes} мин): момент наступил — отправляем (Макс: ${appt.max_user_id ? 'да' : 'нет'}, пуш: попробуем)`);
 
         // 👈 Вычисляем режим визитера
         const specs = appt.specializations || [];
