@@ -7,6 +7,8 @@ import { formatPhone, formatPhoneInput } from '../utils/formatPhone';
 import API_URL from '../config/api';
 import { useAuth } from '../context/AuthContext';
 import { MODAL_LABELS, MODAL_LABELS_VISITOR } from '../utils/appLogic';
+import { parseClientAddresses, serializeClientAddresses } from './clientAddresses';
+
 
 export default function ClientsPage() {
   const isMobile = window.innerWidth <= 768 ;
@@ -40,6 +42,9 @@ export default function ClientsPage() {
         address: '', notes: '', children_info: '', is_active: true,
         age: '', height: '', weight: ''
     });
+
+    const [editAddresses, setEditAddresses] = useState([{ name: '', nav: '', extra: '' }]);
+
 
   useEffect(() => {
     fetchClients();
@@ -194,6 +199,9 @@ export default function ClientsPage() {
       source_id: client.source_id || null
     });
 
+    // адреса клиента: текст → один адрес, JSON → список
+    setEditAddresses(parseClientAddresses(client.address || ''));
+
     // 👈 Загружаем приёмы клиента (как в карточке приёма)
     try {
       const res = await fetch(`${API_URL}/api/appt/schedule/list?limit=500`, { credentials: 'include' });
@@ -230,7 +238,8 @@ export default function ClientsPage() {
             email: editClientData.email,
             birthday: editClientData.birthday || null,
             gender: editClientData.gender,
-            address: editClientData.address,
+// адреса: список → текст или JSON; одиночный без метки и допа — как раньше, текстом
+            address: serializeClientAddresses(editAddresses),
             notes: editClientData.notes,
             children_info: editClientData.children_info,
             is_active: editClientData.is_active,
@@ -520,7 +529,7 @@ export default function ClientsPage() {
         </div>
       )}
 
-            {/* МОДАЛЬНОЕ ОКНО РЕДАКТИРОВАНИЯ/ПРОСМОТРА КЛИЕНТА */}
+     {/* МОДАЛЬНОЕ ОКНО РЕДАКТИРОВАНИЯ/ПРОСМОТРА КЛИЕНТА */}
       {selectedClient && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: isMobile ? 0 : '20px' }}>
           <div style={{ 
@@ -592,9 +601,43 @@ export default function ClientsPage() {
                   </div>
 
                   <div style={{ gridColumn: '1 / -1' }}>
-                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px', fontWeight: 'bold', color: '#0056b3' }}>Адрес</label>
-                    <input type="text" value={editClientData.address} onChange={e => setEditClientData({...editClientData, address: e.target.value})} style={{ width: '100%', boxSizing: 'border-box', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }} />
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px', fontWeight: 'bold', color: '#0056b3' }}>
+                      Адреса (навигатору идёт только строка адреса; дополнение — код, подъезд и т. п.)
+                    </label>
+                    {editAddresses.map((a, i) => (
+                      <div key={i} style={{ display: 'flex', gap: '6px', marginBottom: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <input
+                          placeholder="Метка (Дом, Дача…)"
+                          value={a.name}
+                          onChange={e => setEditAddresses(p => p.map((x, j) => j === i ? { ...x, name: e.target.value } : x))}
+                          style={{ width: isMobile ? '100%' : '130px', boxSizing: 'border-box', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
+                        />
+                        <input
+                          placeholder="Адрес для навигатора"
+                          value={a.nav}
+                          onChange={e => setEditAddresses(p => p.map((x, j) => j === i ? { ...x, nav: e.target.value } : x))}
+                          style={{ flex: '1 1 220px', boxSizing: 'border-box', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
+                        />
+                        <input
+                          placeholder="Доп. (код домофона…)"
+                          value={a.extra}
+                          onChange={e => setEditAddresses(p => p.map((x, j) => j === i ? { ...x, extra: e.target.value } : x))}
+                          style={{ flex: '1 1 150px', boxSizing: 'border-box', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEditAddresses(p => p.length > 1 ? p.filter((_, j) => j !== i) : [{ name: '', nav: '', extra: '' }])}
+                          style={{ padding: '4px 8px', border: '1px solid #ddd', borderRadius: '4px', backgroundColor: 'transparent', cursor: 'pointer', color: '#dc3545' }}
+                        >✕</button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setEditAddresses(p => [...p, { name: '', nav: '', extra: '' }])}
+                      style={{ padding: '4px 10px', border: '1px solid #90caf9', borderRadius: '4px', backgroundColor: '#e3f2fd', color: '#007bff', cursor: 'pointer', fontSize: '13px' }}
+                    >+ адрес</button>
                   </div>
+
 
                   <div>
                     <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px', fontWeight: 'bold', color: '#0056b3' }}>Источник</label>

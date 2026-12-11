@@ -6,6 +6,7 @@ import { formatPhoneInput, formatPhone } from '../utils/formatPhone';
 import { useAuth } from '../context/AuthContext';
 import ButtonWithTooltip from '../components/ButtonWithTooltip';
 import { LEAD_MINUTES_OPTIONS, getLeadLabel, MODAL_LABELS, MODAL_LABELS_VISITOR } from '../utils/appLogic';
+import { parseClientAddresses, serializeClientAddresses } from './clientAddresses';
 
 
 
@@ -521,28 +522,6 @@ export default function SchedulePage() {
     setIsModalOpen(true);
   };
 
-    // Функция добавления адреса клиента в примечание
-  const appendClientAddress = (isEditMode) => {
-    // Ищем выбранного клиента в списке clients (по ID из формы)
-    const currentClientId = isEditMode ? editApptData.client_id : newAppt.client_id;
-    const client = clients.find(c => c.id === currentClientId);
-    
-    if (client && client.address) {
-      // Берем текущее примечание
-      const currentNotes = isEditMode ? editApptData.record_notes : newAppt.notes;
-      const newNotes = currentNotes ? `${currentNotes}\n${client.address}` : client.address;
-      
-      // Обновляем состояние
-      if (isEditMode) {
-        setEditApptData({ ...editApptData, record_notes: newNotes });
-      } else {
-        setNewAppt({ ...newAppt, notes: newNotes });
-      }
-    } else {
-      alert('У выбранного клиента не указан адрес в карточке.');
-    }
-  };
-
   // Функция добавления адреса места (локации) в примечание
   const appendLocationAddress = (isEditMode) => {
     const currentLocId = isEditMode ? editApptData.location_id : newAppt.location_id;
@@ -591,6 +570,40 @@ export default function SchedulePage() {
       window.open(webUrl, '_blank');
     }, 1500);
   };
+
+  // ── Выбор адреса клиента (несколько адресов) ──────────────────────────
+  // Меню выбора: открывается, когда у клиента несколько адресов.
+  // mode: 'append' — вставить в примечание; 'nav' — открыть навигатор
+  const [addrMenu, setAddrMenu] = useState(null);
+
+  // Вставка конкретного адреса в примечание: с меткой и дополнением
+  const doAppendAddress = (a, isEditMode) => {
+    let text = a.name ? `${a.name}: ${a.nav}` : a.nav;
+    if (a.extra) text += ` (${a.extra})`;
+    const currentNotes = isEditMode ? editApptData.record_notes : newAppt.notes;
+    const newNotes = currentNotes ? `${currentNotes}\n${text}` : text;
+    if (isEditMode) setEditApptData({ ...editApptData, record_notes: newNotes });
+    else setNewAppt({ ...newAppt, notes: newNotes });
+  };
+
+  // Точка входа для обеих кнопок. Один адрес — действие сразу;
+  // несколько — открываем меню выбора
+  const pickClientAddress = (isEditMode, mode) => {
+    const currentClientId = isEditMode ? editApptData.client_id : newAppt.client_id;
+    const client = clients.find(c => c.id === currentClientId);
+    if (!client || !client.address) {
+      alert('У выбранного клиента не указан адрес в карточке.');
+      return;
+    }
+    const addrs = parseClientAddresses(client.address);
+    if (addrs.length === 1) {
+      mode === 'nav' ? openNavigator(addrs[0].nav) : doAppendAddress(addrs[0], isEditMode);
+    } else {
+      setAddrMenu({ mode, isEditMode, addresses: addrs });
+    }
+  };
+  // ── Конец блока выбора адреса ─────────────────────────────────────────
+
 
   const handleServiceChange = (e) => {
     const sId = e.target.value;
@@ -1215,7 +1228,7 @@ export default function SchedulePage() {
                   <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                     <ButtonWithTooltip 
                       type="button" 
-                      onClick={() => appendClientAddress(false)} 
+                      onClick={() => pickClientAddress(false, 'append')}
                       tooltip="Добавить адрес клиента"
                       style={{ padding: '4px 8px', fontSize: '11px', lineHeight: '1.2', backgroundColor: '#e3f2fd', border: '1px solid #90caf9', color: '#007bff', borderRadius: '4px', cursor: 'pointer', height: 'auto', minHeight: 'auto' }}
                     >
@@ -1427,7 +1440,7 @@ export default function SchedulePage() {
                   <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                     <ButtonWithTooltip 
                       type="button" 
-                      onClick={() => appendClientAddress(true)} 
+                      onClick={() => pickClientAddress(true, 'append')} 
                       tooltip={`Добавить адрес ${labels.ofclient} в текст`}  /* клиента */
                       style={{ padding: '2px 6px', fontSize: '11px', lineHeight: '1.2', height: 'auto', minHeight: 'auto', backgroundColor: '#e3f2fd', border: '1px solid #90caf9', color: '#007bff', borderRadius: '4px', cursor: 'pointer' }}
                     >
@@ -1446,7 +1459,7 @@ export default function SchedulePage() {
                     {editApptData.client_id && clients.find(c => c.id === editApptData.client_id)?.address && (
                        <ButtonWithTooltip 
                          type="button" 
-                         onClick={() => openNavigator(clients.find(c => c.id === editApptData.client_id).address)} 
+                         onClick={() => pickClientAddress(true, 'nav')} 
                          tooltip={`Поехали к ${labels.toClient} с Яндекс-Навигатором`} /* клиенту */
                          style={{ padding: '2px 6px', fontSize: '11px', lineHeight: '1.2', height: 'auto', minHeight: 'auto', backgroundColor: '#d4edda', border: '1px solid #c3e6cb', color: '#155724', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
                        >
@@ -1595,6 +1608,30 @@ export default function SchedulePage() {
                 <button type="submit" style={{ padding: '8px 16px', backgroundColor: '#007bff', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Сохранить и выбрать</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+            {/* Меню выбора адреса клиента (несколько адресов) */}
+      {addrMenu && (
+        <div onClick={() => setAddrMenu(null)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1001 }}>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', padding: '15px', borderRadius: '8px', minWidth: '280px', maxWidth: '90vw', maxHeight: '70vh', overflowY: 'auto', boxShadow: '0 4px 12px rgba(0,0,0,0.2)' }}>
+            <h4 style={{ marginTop: 0, marginBottom: '10px' }}>Выберите адрес</h4>
+            {addrMenu.addresses.map((a, i) => (
+              <button
+                key={i}
+                onClick={() => {
+                  const m = addrMenu;
+                  setAddrMenu(null);
+                  m.mode === 'nav' ? openNavigator(a.nav) : doAppendAddress(a, m.isEditMode);
+                }}
+                style={{ display: 'block', width: '100%', textAlign: 'left', padding: '10px 12px', border: 'none', background: 'transparent', cursor: 'pointer', borderBottom: '1px solid #eee', fontSize: '14px' }}
+              >
+                {a.name ? `🏷 ${a.name}: ` : ''}{a.nav}
+                {a.extra && <div style={{ fontSize: '12px', color: '#6c757d', marginTop: '2px' }}>{a.extra}</div>}
+              </button>
+            ))}
+            <button onClick={() => setAddrMenu(null)} style={{ marginTop: '10px', padding: '8px 16px', border: '1px solid #ddd', borderRadius: '4px', backgroundColor: 'transparent', cursor: 'pointer' }}>Отмена</button>
           </div>
         </div>
       )}
