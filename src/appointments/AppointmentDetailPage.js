@@ -42,6 +42,30 @@ export default function AppointmentDetailPage() {
   const isVisitorMode = user?.isVisitorMode || false;
   const labels = isVisitorMode ? DETAIL_LABELS_VISITOR : DETAIL_LABELS;
 
+  // Системное меню «Поделиться» — только на сенсорных устройствах: там оно честно
+  // работает. На Windows navigator.share существует, но открывает системную панель
+  // с набором приложений вроде OneNote и Copilot — поэтому там сразу копируем в буфер.
+  // Определяем не по юзер-агенту (он врёт: «версия для ПК» на телефоне и WebView
+  // подменяют его), а по главному устройству ввода: палец = coarse, мышь = fine.
+  // Курсор-фича падает в coarse и на тачскрин-ноутбуке с виндой? Нет: у них главное
+  // перо — мышь (fine), сенсор остаётся вторичным
+  // Системное меню «Поделиться» — только на телефонах/планшетах.
+  // 1) navigator.userAgentData.platform — реальная ОС через Client Hints: Chrome на андроиде
+  //    отдаёт "Android" даже в «версии для ПК», а Chrome на винде — "Windows".
+  // 2) Для iOS Safari (userAgentData нет) — pointer: coarse, там он честный: у айфона нет
+  //    «версии для ПК» и подключённая мышь не меняет первичный ввод в Safari.
+  // Юзер-агент не используем вовсе: он подделывается, а matchMedia врёт при
+  // подключённой Bluetooth-мыши (у неё первичный ввод — мышь, coarse станет false)   
+  const canSystemShare = (() => {
+    if (!navigator.share) return false;
+    if (navigator.userAgentData && navigator.userAgentData.platform) {
+      return /android|ios|ipados/i.test(navigator.userAgentData.platform);
+    }
+    return typeof window.matchMedia === 'function'
+      && window.matchMedia('(pointer: coarse)').matches;
+  })();
+  
+
 // Загружаем все приёмы этого клиента для навигации
   useEffect(() => {
     if (!appt || !appt.client_id) {
@@ -283,12 +307,14 @@ export default function AppointmentDetailPage() {
     text += `\nСгенерировано в Ларчик P-DTR`;
 
     // 6. Отправка (системное меню или копирование)
-    if (navigator.share) {
+    if (canSystemShare) {
       try {
         await navigator.share({ title: 'Детали приёма', text: text });
         return;
       } catch (err) {
-        if (err.name === 'AbortError') return; 
+        // Пользователь закрыл системное меню — ничего не делаем
+        if (err.name === 'AbortError') return;
+        // Иная ошибка шаринга — падаем вниз, в копирование
       }
     }
 
@@ -588,7 +614,7 @@ export default function AppointmentDetailPage() {
                                 onClick={() => { handleShare(); setIsMenuOpen(false); }} 
                                 style={{ padding: isMobile ? '8px 12px' : '10px 15px', border: 'none', background: 'transparent', textAlign: 'left', cursor: 'pointer', borderBottom: '1px solid #eee', fontSize: isMobile ? '13px' : '14px' }}
                               >
-                                🔗 Поделиться
+                                {canSystemShare ? '🔗 Поделиться' : `📋 Скопировать текст для отправки ${labels.toClient}`}
                               </button>
 
                               {/* 👈 Дублировать на завтра */}

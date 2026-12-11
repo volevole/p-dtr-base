@@ -216,7 +216,7 @@ const RemindersField = ({ value, onChange, defaultLeadMinutes }) => {
     // намеренно только при монтировании: повторный прогон затирал бы выбор пользователя
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  
+
   return (
     <div style={{ marginBottom: '15px' }}>
       <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px', fontWeight: 'bold', color: '#0056b3' }}>
@@ -236,7 +236,7 @@ const RemindersField = ({ value, onChange, defaultLeadMinutes }) => {
                   const newLeads = isChecked 
                     ? currentLeads.filter(l => l !== min) 
                     : [...currentLeads, min];
-                  onChange(newLeads.length === 0 ? null : newLeads);
+                  onChange(newLeads); // [] — осознанное «без напоминаний»; null теперь только «не трогали»
                 }}
               />
               {getLeadLabel(min)} 
@@ -701,7 +701,9 @@ export default function SchedulePage() {
       base_price: selectedService?.default_price || 0,
       discount_amount: 0,
       final_price: selectedService?.default_price || 0,
-      notification_lead_minutes: newAppt.notification_lead_minutes,
+      // Страховка: null/undefined («не трогали») → дефолты пользователя.
+      // Осознанное «без напоминаний» — пустой массив [], он проходит как есть
+      notification_lead_minutes: newAppt.notification_lead_minutes ?? defaultLeadMinutes,
       general_notes: newAppt.general_notes || '', // 👈 Берем из состояния формы
       record_notes: newAppt.notes || ''           // 👈 Берем из состояния формы  👈 Передаем то, что ввели в поле "Примечание к записи"
     };

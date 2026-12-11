@@ -5004,6 +5004,7 @@ app.get('/api/media-file/:id', async (req, res) => {
   });
 
   // DELETE /api/yandex/file — удалить файл с Яндекс.Диска по пути
+  // permanently=true (по умолчанию) — безвозвратно; permanently=false — в корзину Я.Диска
   app.delete('/api/yandex/file', requireAuth, async (req, res) => {
     const { path, permanently } = req.query;
     const YANDEX_TOKEN = process.env.YANDEX_TOKEN;    

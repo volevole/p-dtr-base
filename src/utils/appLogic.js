@@ -63,6 +63,7 @@ export const DETAIL_LABELS = {
   complaintsPlaceholder: 'На что жалуется клиент? (боль, ограничение движения и т.д.)',
   notes: 'Общие заметки мастера',
   notesPlaceholder: 'Ход сеанса, результаты тестов, рекомендации...',
+  toClient: 'клиенту',
 };
 
 export const DETAIL_LABELS_VISITOR = {
@@ -74,6 +75,7 @@ export const DETAIL_LABELS_VISITOR = {
   complaintsPlaceholder: 'В программе заявлено:',
   notes: 'Фактические заметки о событии',
   notesPlaceholder: 'Что запомнилось... Заметки...',
+  toClient: 'персоне',
 };
 
 // 👈 Константы для модальных окон приёма (Создание/Редактирование)
