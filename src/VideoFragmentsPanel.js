@@ -16,6 +16,18 @@ const parse = (str) => {
   return p.length === 2 ? p[0] * 60 + p[1] : p[0] * 3600 + p[1] * 60 + (p[2] || 0);
 };
 
+// fmtDur — длительность фрагмента в секундах → «мм:сс» или «ч:мм:сс» (>59 мин)
+const fmtDur = (s) => {
+  if (s == null) return '';
+  s = Math.round(s);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+    : `${m}:${String(sec).padStart(2, '0')}`;
+};
+
 
 // TimeCodeInput — поле таймкода «мм:сс» с автоформатированием и стрелками ±1 сек.
 // Голые цифры на выходе из поля превращаются в «мм:сс»: «1230» → «12:30», «5» → «00:05».
@@ -63,6 +75,123 @@ function TimeCodeInput({ value, onChange, placeholder = 'мм:сс' }) {
   );
 }
 
+// Палитра цветов сегментов: цвета закреплены за номером фрагмента,
+// чтобы №1 на баре и в легенде совпадали
+const FRAGMENT_COLORS = [
+  '#4caf50', '#2196f3', '#ff9800', '#9c27b0', '#f44336',
+  '#00bcd4', '#8bc34a', '#ffc107', '#e91e63', '#3f51b5'
+];
+const fragColor = (idx) => FRAGMENT_COLORS[idx % FRAGMENT_COLORS.length];
+
+
+// FragmentTimeline — визуализация ВСЕХ фрагментов видео по всем карточкам:
+// бар покрытия + легенда (две колонки, выравнивание по сетке).
+// currentIds — Set id фрагментов текущей карточки: на баре белая окантовка,
+// в легенде цветная рамка скрина и цветная подложка строки. onWatch(f) — открыть просмотр
+function FragmentTimeline({ frags, currentIds, duration, thumbUrl, onWatch }) {
+  const isCur = (f) => currentIds instanceof Set && currentIds.has(f.id);
+  // масштаб: длительность видео, а пока она неизвестна — конец последнего фрагмента
+  const scale = duration || (frags.length ? Math.max(...frags.map(f => f.end_time || 0)) : 0) || 1;
+
+  return (
+    <div style={{ marginTop: '8px' }}>
+      {/* БАР: сегменты всех карточек; фрагменты текущей карточки — с белой окантовкой */}
+      <div style={{ position: 'relative', width: '100%', height: '30px', backgroundColor: '#e9ecef', borderRadius: '6px', overflow: 'hidden' }}>
+        {frags.map((f, idx) => {
+          const start = f.start_time ?? 0;
+          const end = f.end_time ?? start;
+          const left = (start / scale) * 100;
+          const width = Math.max(((end - start) / scale) * 100, 1.5);
+          const t = thumbUrl(f.id, f.thumbnail_time);
+          return (
+            <div
+              key={f.id}
+              onClick={() => onWatch(f)}
+              title={`№${idx + 1}: ${fmt(start)} – ${fmt(end)} (${isCur(f) ? 'эта карточка' : f.card_title || '?'})`}
+              style={{
+                position: 'absolute',
+                left: `${left}%`,
+                width: `${width}%`,
+                top: 0, bottom: 0,
+                backgroundColor: fragColor(idx),
+                overflow: 'hidden',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-start',
+                boxSizing: 'border-box',
+                borderRight: '1px solid rgba(255,255,255,0.7)',
+                boxShadow: isCur(f) ? 'inset 0 0 0 2px #fff' : 'none'
+              }}
+            >
+              {t && (
+                <img
+                  src={t}
+                  alt=""
+                  style={{ height: '100%', maxWidth: 'none', display: 'block' }}
+                  onClick={(e) => { e.stopPropagation(); onWatch(f); }}
+                />
+              )}
+              <span style={{
+                position: 'absolute', left: '4px', top: '2px',
+                fontSize: '10px', fontWeight: 'bold', color: '#fff',
+                textShadow: '0 0 3px rgba(0,0,0,0.8)', whiteSpace: 'nowrap'
+              }}>№{idx + 1}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* ЛЕГЕНДА: сетка 2 колонки — каждый элемент начинается от левого края
+          своей колонки, вторые фрагменты в строке выровнены */}
+      <div className="frag-legend">
+        {frags.map((f, idx) => {
+          const cur = isCur(f);
+          const color = fragColor(idx);
+          const t = thumbUrl(f.id, f.thumbnail_time);
+          const dur = (f.start_time != null && f.end_time != null) ? f.end_time - f.start_time : null;
+          return (
+            <div
+              key={f.id}
+              onClick={() => onWatch(f)}
+              title="Клик — просмотреть фрагмент"
+              style={{
+                display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer',
+                padding: '3px 6px', borderRadius: '6px',
+                backgroundColor: cur ? `${color}26` : 'transparent' // лёгкая подложка цвета фрагмента
+              }}
+            >
+              <span style={{ width: '12px', height: '12px', borderRadius: '3px', backgroundColor: color, flexShrink: 0 }} />
+              <span style={{ fontWeight: 'bold', color: '#007bff' }}>№{idx + 1}</span>
+              <span style={{ whiteSpace: 'nowrap' }}>{fmt(f.start_time ?? 0)} – {fmt(f.end_time ?? 0)}</span>
+              <span style={{ whiteSpace: 'nowrap', color: '#6c757d' }}>{fmtDur(dur)}</span>
+              {t && (
+                <img
+                  src={t}
+                  alt=""
+                  style={{
+                    height: '36px', borderRadius: '3px', flexShrink: 0,
+                    border: cur ? `2px solid ${color}` : '1px solid #ddd' // рамка скрина цветом фрагмента
+                  }}
+                />
+              )}
+              <span style={{
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                fontWeight: cur ? 'bold' : 'normal',
+                fontStyle: cur ? 'normal' : 'italic',
+                color: cur ? '#28a745' : '#495057'
+              }}>
+                {cur ? 'Эта карточка' : (f.card_title || 'Без карточки')}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+
 
 // VideoFragmentsPanel — панель управления фрагментами всех видео, привязанных к карточке.
 // У каждого видео свой блок, внутри блока — сколько угодно фрагментов (строк таймкодов).
@@ -74,6 +203,26 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
   const [drafts, setDrafts] = useState({}); // { [fragmentId]: {start, end, thumb} }
   const [savingId, setSavingId] = useState(null); // какой фрагмент сейчас сохраняется
   const [viewingMedia, setViewingMedia] = useState(null); // { media, fragment } — открыт в FragmentPlayer
+  const [durations, setDurations] = useState({}); // { [videoId]: длительность в сек } — из метаданных
+  const [allFragments, setAllFragments] = useState({}); // { [videoId]: все фрагменты видео по всем карточкам }
+
+
+  // Длительности видео для масштаба бара: создаём скрытые <video> с preload="metadata" —
+  // качается только заголовок файла, не всё видео
+  useEffect(() => {
+    let alive = true;
+    videos.forEach(v => {
+      if (durations[v.id]) return;
+      const src = v.file_url || v.url || v.file_path;
+      if (!src) return;
+      const el = document.createElement('video');
+      el.preload = 'metadata';
+      el.src = src;
+      el.onloadedmetadata = () => { if (alive) setDurations(p => ({ ...p, [v.id]: el.duration })); };
+    });
+    return () => { alive = false; };
+  }, [videos]);
+
 
   // Esc закрывает просмотрщик фрагмента
   useEffect(() => {
@@ -96,6 +245,20 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
       setVideos(vids);
       const frags = fragRes.success ? fragRes.data : [];
       setFragments(frags);
+      // Все фрагменты каждого видео по всем карточкам — для бара покрытия:
+      // фрагменты текущей карточки помечаем is_current (card_id совпадает)
+      const allByVideo = {};
+      await Promise.all(vids.map(async (v) => {
+        try {
+          const r = await fetch(`${API_URL}/api/video/media/${v.id}/fragments`, { credentials: 'include' });
+          const j = await r.json();
+          allByVideo[v.id] = (j.success ? j.data : []);
+        } catch (e) {
+          console.error('[FragmentsPanel] all fragments load error:', e);
+          allByVideo[v.id] = [];
+        }
+      }));
+      setAllFragments(allByVideo);
       setDrafts(prev => {
         const next = { ...prev };
         frags.forEach(f => {
@@ -206,19 +369,33 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
 
   return (
     <div style={{ marginTop: '20px', borderTop: '2px solid #dee2e6', paddingTop: '15px' }}>
+      <style>{`
+        .frag-legend {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          column-gap: 16px;
+          rowGap: 4px;
+          margin-top: 6px;
+          font-size: 12px;
+          color: #495057;
+        }
+        @media (max-width: 768px) {
+          .frag-legend { grid-template-columns: 1fr; }
+        }
+      `}</style>
       <h4>Фрагменты видео (таймкоды и скрины)</h4>
       {videos.length === 0 ? (
         <div style={{ color: '#666', fontSize: '13px' }}>
           Нет привязанных видео. Добавьте видео через блок медиафайлов выше.
         </div>
-      ) : videos.map(v => {
+      ) : videos.map((v, vi) => {
         // Порядок фрагментов — единый с витриной: по возрастанию таймкода начала.
         // Без сортировки SELECT из БД отдавал строки в непредсказуемом порядке
         const frags = fragments
           .filter(f => f.media_file_id === v.id)
           .sort((a, b) => (a.start_time || 0) - (b.start_time || 0));
         return (
-          <div key={v.id} style={{ padding: '10px', borderBottom: '1px dashed #ddd' }}>
+          <div key={v.id} style={{ padding: '10px', borderBottom: '1px solid #dee2e6', marginTop: vi > 0 ? '28px' : 0 }}>
             <div style={{ fontWeight: 'bold', fontSize: '13px', marginBottom: '6px' }}>{v.file_name}</div>
             {frags.length === 0 && (
               <div style={{ color: '#666', fontSize: '12px', marginBottom: '6px' }}>Фрагментов пока нет.</div>
@@ -258,6 +435,18 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
             <button onClick={() => addFragment(v.id)} style={{ padding: '4px 10px', backgroundColor: '#e3f2fd', color: '#007bff', border: '1px dashed #90caf9', borderRadius: '4px', cursor: 'pointer', fontSize: '12px', marginTop: '4px' }}>
               + Добавить фрагмент
             </button>
+            {frags.length > 0 && (
+              <FragmentTimeline
+                frags={allFragments[v.id] || []}
+                currentIds={new Set(fragments.filter(f => f.media_file_id === v.id).map(f => f.id))}
+                duration={durations[v.id] || null}
+                thumbUrl={(id, time) => (time != null ? `${API_URL}/api/video/thumb/${id}/${time}` : null)}
+                onWatch={(f) => setViewingMedia({
+                  media: v,
+                  fragment: { start_time: f.start_time ?? 0, end_time: f.end_time }
+                })}
+              />
+            )}
           </div>
         );
       })}

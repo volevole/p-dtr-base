@@ -24,7 +24,7 @@ export const getLeadLabel = (minutes) => {
 
 // 👈 Константы для названий разделов (обычный режим)
 export const MENU_LABELS = {
-  appName: 'Ларчик P-DTR',
+  appName: 'Ларчик',  //'Ларчик P-DTR',   это определится уже в сайдбаре
   appointmentsSection: 'Ведение приёмов',
   clients: 'Клиенты',
   schedule: 'Расписание (Записи)',
@@ -59,9 +59,9 @@ export const DETAIL_LABELS = {
   sectionInfo: 'Карта приёма',
   client: 'Клиент',
   NOclient: 'Без клиента',
-  complaints: 'Жалобы, запросы клиента',
+  complaints: 'Жалобы и пожелания клиента',
   complaintsPlaceholder: 'На что жалуется клиент? (боль, ограничение движения и т.д.)',
-  notes: 'Общие заметки мастера',
+  notes: 'Общие заметки специалиста',
   notesPlaceholder: 'Ход сеанса, результаты тестов, рекомендации...',
   toClient: 'клиенту',
 };

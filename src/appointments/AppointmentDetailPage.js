@@ -527,7 +527,7 @@ export default function AppointmentDetailPage() {
             <textarea
               value={generalNotes}
               onChange={e => setGeneralNotes(e.target.value)}
-              placeholder={labels.notesPlaceholder} //"Ход сеанса, результаты тестов, рекомендации..."
+              placeholder={appt.specialization_code && SPECIALIZATION_CONFIG[appt.specialization_code] && SPECIALIZATION_CONFIG[appt.specialization_code].notesPlaceholder ? SPECIALIZATION_CONFIG[appt.specialization_code].notesPlaceholder : labels.notesPlaceholder} //"Ход сеанса, результаты тестов, рекомендации..."
               style={{ width: '100%', boxSizing: 'border-box', padding: '10px', border: '1px solid #ddd', borderRadius: '4px', minHeight: '120px', fontSize: '14px' }}
             />
           </div>

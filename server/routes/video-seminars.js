@@ -385,6 +385,26 @@ router.delete('/fragments/:id', requireAuth, async (req, res) => {
   }
 });
 
+// GET /api/video/media/:mediaFileId/fragments — ВСЕ фрагменты этого видео по всем карточкам.
+// Нужен панели фрагментов: бар покрытия должен показывать, какие куски видео
+// уже разобраны и в каких карточках, а панель знает только фрагменты своей карточки
+router.get('/media/:mediaFileId/fragments', requireAuth, async (req, res) => {
+  const client = await connectDB();
+  try {
+    const result = await client.query(
+      `SELECT f.id, f.media_file_id, f.card_id, f.start_time, f.end_time, f.thumbnail_time,
+              c.title AS card_title
+       FROM videoseminar_video_fragments f
+       LEFT JOIN videoseminar_cards c ON c.id = f.card_id
+       WHERE f.media_file_id = $1
+       ORDER BY f.start_time NULLS LAST, f.id`,
+      [req.params.mediaFileId]
+    );
+    res.json({ success: true, data: result.rows });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
 
 // ==================== РАЗДЕЛЫ (CRUD) ====================
 

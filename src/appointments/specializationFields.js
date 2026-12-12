@@ -1,5 +1,5 @@
 // src/appointments/specializationFields.js
-import React from 'react';
+import {React, useState, useEffect, useMemo, useRef} from 'react';
 
 // Цвета для статусов
 const getToothColor = (status) => {
@@ -63,11 +63,118 @@ const TeethMap = ({ data, onChange }) => {
   );
 };
 
+// кэш справочника на уровне модуля: грузим один раз на всё приложение
+let mkbCache = null;
+
+// MkbPicker — поиск по МКБ-10 с вставкой выбранной записи в позицию курсора.
+// onPick(text) — колбэк вставки; 2+ символа — по коду (с начала) и названию
+function MkbPicker({ onPick }) {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [mkb, setMkb] = useState(mkbCache);
+
+  useEffect(() => {
+    if (mkb) return;
+    fetch(`${process.env.PUBLIC_URL}/mkb10.json`)
+      .then(r => r.json())
+      .then(d => { mkbCache = d; setMkb(d); })
+      .catch(e => console.error('[MKB] load error:', e));
+  }, [mkb]);
+
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!mkb || q.length < 2) return [];
+    const out = [];
+    for (const e of mkb) {
+      if (e.code.toLowerCase().startsWith(q) || e.name.toLowerCase().includes(q)) {
+        out.push(e);
+        if (out.length >= 8) break; // показываем первые 8 — ищем линейно, 14к записей это миллисекунды
+      }
+    }
+    return out;
+  }, [query, mkb]);
+
+  return (
+    <span style={{ position: 'relative', display: 'inline-block' }}>
+      <button
+        type="button"
+        onClick={() => setOpen(o => !o)}
+        style={{ padding: '4px 10px', fontSize: '12px', backgroundColor: '#e3f2fd', color: '#007bff', border: '1px solid #90caf9', borderRadius: '4px', cursor: 'pointer' }}
+        title="Вставить код МКБ-10 в позицию курсора"
+      >
+        МКБ-10
+      </button>
+      {open && (
+        <div style={{
+          position: 'absolute', top: '100%', left: 0, zIndex: 1000,
+          backgroundColor: '#fff', border: '1px solid #ccc', borderRadius: '4px',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.15)', minWidth: '320px', maxHeight: '300px', overflowY: 'auto'
+        }}>
+          <input
+            autoFocus
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Код или название болезни…"
+            style={{ width: '100%', boxSizing: 'border-box', padding: '8px', border: 'none', borderBottom: '1px solid #eee', outline: 'none', fontSize: '13px' }}
+          />
+          {results.map(e => (
+            <div
+              key={e.code}
+              onClick={() => { onPick(`${e.code} ${e.name}`); setQuery(''); setOpen(false); }}
+              style={{ padding: '6px 10px', cursor: 'pointer', fontSize: '13px', borderBottom: '1px solid #f5f5f5' }}
+              onMouseEnter={ev => ev.currentTarget.style.backgroundColor = '#f0f9ff'}
+              onMouseLeave={ev => ev.currentTarget.style.backgroundColor = 'transparent'}
+            >
+              {e.group ? (
+                <span style={{ color: '#6c757d', fontStyle: 'italic' }}>
+                  <b style={{ whiteSpace: 'nowrap' }}>{e.code}</b> — {e.name}
+                </span>
+              ) : (
+                <span>
+                  <b style={{ color: '#007bff', whiteSpace: 'nowrap' }}>{e.code}</b> — {e.name}
+                </span>
+              )}
+            </div>
+          ))}
+          {mkb && query.trim().length >= 2 && results.length === 0 && (
+            <div style={{ padding: '8px 10px', fontSize: '12px', color: '#666' }}>Ничего не найдено</div>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
+
 // Компонент для офтальмолога
 const EyeMap = ({ data, onChange }) => {
+
+  const conclusionRef = useRef(null);
+
   const handleChange = (path, value) => {
     onChange({ ...data, [path]: value });
   };
+
+    // insertAtCursor — вставляет текст в позицию курсора textarea заключения
+  const insertAtCursor = (text) => {
+    const ta = conclusionRef.current;
+    const current = data.conclusion || '';
+    // Курсор читаем только если пользователь реально был в поле;
+    // иначе (поле не трогали) selectionStart = 0 и вставка ушла бы в начало текста
+    const pos = (ta && document.activeElement === ta && ta.selectionStart != null)
+      ? ta.selectionStart
+      : current.length;
+    const insert = `${text} `;
+    const next = current.slice(0, pos) + insert + current.slice(pos);
+    handleChange('conclusion', next);
+    if (ta) {
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.setSelectionRange(pos + insert.length, pos + insert.length);
+      });
+    }
+  };
+
 
   // Подсветка полей: пустое — бледно-жёлтый (ждёт ввода),
   // заполненное — ярче (значение есть). Единая логика для всех жёлтых полей.
@@ -272,8 +379,8 @@ const EyeMap = ({ data, onChange }) => {
             {renderMultiField(
               'Vis OD',
               'vision_od',
-              'OD с SPH +- 1.25 CYL +- 0  AX 0',
-              ['OD с SPH +- 1.25 CYL +- 0  AX 0', 'правильная светопроекция', 'неправильная светопроекция']
+              '1.0, с SPH +- 1.25 CYL +- 0  AX 0',
+              ['0.5', 'с SPH +- 1.25 CYL +- 0  AX 0', 'правильная светопроекция', 'неправильная светопроекция']
             )}
           </div>
           <div style={{ flex: 1, minWidth: '200px' }}>
@@ -281,8 +388,8 @@ const EyeMap = ({ data, onChange }) => {
             {renderMultiField(
               'Vis OS',
               'vision_os',
-              'OS с SPH +- 1.25 CYL +- 0  AX 0',
-              ['OS с SPH +- 1.25 CYL +- 0  AX 0', 'правильная светопроекция', 'неправильная светопроекция']
+              '1.0, с SPH +- 1.25 CYL +- 0  AX 0',
+              ['0.5', 'с SPH +- 1.25 CYL +- 0  AX 0', 'правильная светопроекция', 'неправильная светопроекция']
             )}
           </div>
         </div>
@@ -309,8 +416,8 @@ const EyeMap = ({ data, onChange }) => {
             {renderMultiField(
               'Положение глаза',
               'eye_position_right',
-              'Норма',
-              ['Норма', 'Экзотропия', 'Эзотропия', 'Гетерофория', 'Гипертропия', 'Гипотропия']
+              'норма',
+              ['норма', 'экзотропия', 'эзотропия', 'гетерофория', 'гипертропия', 'гипотропия']
             )}
           </div>
           <div style={{ flex: 1, minWidth: '200px' }}>
@@ -330,8 +437,8 @@ const EyeMap = ({ data, onChange }) => {
             {renderMultiField(
               'Положение глаза',
               'eye_position_left',
-              'Норма',
-              ['Норма', 'Экзотропия', 'Эзотропия', 'Гетерофория', 'Гипертропия', 'Гипотропия']
+              'норма',
+              ['норма', 'экзотропия', 'эзотропия', 'гетерофория', 'гипертропия', 'гипотропия']
             )}
           </div>
         </div>
@@ -550,8 +657,14 @@ const EyeMap = ({ data, onChange }) => {
 
       {/* БЛОК 6: Заключение (общее) */}
       <div style={{ padding: '15px', border: '1px solid #b8daff', backgroundColor: '#f0f9ff', borderRadius: '8px' }}>
-        <label style={{ display: 'block', marginBottom: '8px', fontSize: '15px', fontWeight: 'bold', color: '#004085' }}>Заключение (общее)</label>
+        <div style={{ position: 'relative', marginBottom: '8px' }}>
+          <label style={{ display: 'block', textAlign: 'center', fontSize: '15px', fontWeight: 'bold', color: '#004085' }}>Заключение (общее)</label>
+          <span style={{ position: 'absolute', right: 0, top: '50%', transform: 'translateY(-50%)' }}>
+            <MkbPicker onPick={insertAtCursor} />
+          </span>
+        </div>
         <textarea 
+          ref={conclusionRef}
           value={data.conclusion || ''}
           onChange={e => handleChange('conclusion', e.target.value)}
           placeholder="МКБ 10"
@@ -562,7 +675,7 @@ const EyeMap = ({ data, onChange }) => {
           value={data.recommendations || ''}
           onChange={e => handleChange('recommendations', e.target.value)}
           placeholder="Рекомендации..."
-          style={{ width: '100%', boxSizing: 'border-box', padding: '10px', border: '1px solid #ccc', borderRadius: '4px', minHeight: '100px', resize: 'vertical', fontSize: '14px', backgroundColor: fieldBg(data.conclusion) }}
+          style={{ width: '100%', boxSizing: 'border-box', padding: '10px', border: '1px solid #ccc', borderRadius: '4px', minHeight: '100px', resize: 'vertical', fontSize: '14px', backgroundColor: fieldBg(data.recommendations) }}
         />
       </div>
 
@@ -605,7 +718,7 @@ const MassageFields = ({ data, onChange }) => {
 export const SPECIALIZATION_CONFIG = {
   // Ключи должны точно совпадать с полем code в таблице appt_specializations
   'dentist': { title: 'Стоматология', icon: '🦷', component: TeethMap },
-  'ophthalmologist': { title: 'Офтальмология', icon: '👁️', component: EyeMap },
+  'ophthalmologist': { title: 'Офтальмология', icon: '👁️', component: EyeMap, notesPlaceholder : 'Ход сеанса, результаты тестов ...' },
   'massage': { title: 'Массаж', icon: '💆', component: MassageFields },
   
   // Для остальных специализаций мы можем пока не делать уникальных полей, 

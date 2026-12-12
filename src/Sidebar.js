@@ -158,7 +158,7 @@ function Sidebar({ isOpen, onToggle }) {
         <FaBars style={{ marginRight: '15px' }} />
         <h3 className="sidebar-title" style={{ margin: 0, paddingLeft: '30px' }}>
           {/*Ларчик {hasContentAccess && 'P-DTR'} */}
-          {labels.appName}
+          {labels.appName} {hasContentAccess && 'P-DTR'}
         </h3>
       </div>
 
