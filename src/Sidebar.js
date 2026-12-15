@@ -54,8 +54,7 @@ function Sidebar({ isOpen, onToggle }) {
       location.pathname.startsWith('/group') || 
       location.pathname.startsWith('/receptor') || 
       location.pathname.startsWith('/tool') || 
-      location.pathname.startsWith('/entry') || 
-      location.pathname.startsWith('/usefulness')
+      location.pathname.startsWith('/entry')
     ) {
       setKnowledgeBaseOpen(true);
     }
@@ -73,8 +72,7 @@ function Sidebar({ isOpen, onToggle }) {
       path.startsWith('/group') || 
       path.startsWith('/receptor') || 
       path.startsWith('/tool') || 
-      path.startsWith('/entry') || 
-      path.startsWith('/usefulness')
+      path.startsWith('/entry')
     ) {
       return 'knowledge-base';
     }
@@ -203,12 +201,12 @@ function Sidebar({ isOpen, onToggle }) {
             </h4>
             <div 
               className="sidebar-menu-header"               
-              style={getHeaderStyle(isPathActive(['/muscle', '/organ', '/meridian', '/dysfunction', '/group', '/receptor', '/tool', '/entry', '/usefulness']))}
+              style={getHeaderStyle(isPathActive(['/muscle', '/organ', '/meridian', '/dysfunction', '/group', '/receptor', '/tool', '/entry']))}
               onClick={() => setKnowledgeBaseOpen(!knowledgeBaseOpen)}
             >
               <div style={{ display: 'flex', alignItems: 'center' }}>
-                <FaProjectDiagram style={getIconStyle(isPathActive(['/muscle', '/organ', '/meridian', '/dysfunction', '/group', '/receptor', '/tool', '/entry', '/usefulness']))} />
-                <span style={getHeaderTextStyle(isPathActive(['/muscle', '/organ', '/meridian', '/dysfunction', '/group', '/receptor', '/tool', '/entry', '/usefulness']))}>База знаний</span>
+                <FaProjectDiagram style={getIconStyle(isPathActive(['/muscle', '/organ', '/meridian', '/dysfunction', '/group', '/receptor', '/tool', '/entry']))} />
+                <span style={getHeaderTextStyle(isPathActive(['/muscle', '/organ', '/meridian', '/dysfunction', '/group', '/receptor', '/tool', '/entry']))}>База знаний</span>
               </div>
               <div className="sidebar-chevron" style={{ color: '#6c757d' }}>
                 {knowledgeBaseOpen ? <FaChevronDown size={12} /> : <FaChevronRight size={12} />}
@@ -263,25 +261,32 @@ function Sidebar({ isOpen, onToggle }) {
                   <li style={{ marginBottom: '8px' }}><Link to="/entries" className="sidebar-menu-link" style={getMenuItemStyle('/entries')}><FaSignInAlt style={{ marginRight: '8px' }} />Заходы</Link></li>
                 </ul>
 
-                {/* Прочие практики */}
-                <div style={{ marginTop: '10px', marginBottom: '10px' }}>                  
-                  <h4 className="sidebar-section-title" style={{ fontSize: '14px', color: '#228b14', marginBottom: '10px' }}>
-                    Прочие практики
-                </h4>
-                                    <ul style={{ listStyle: 'none', padding: 0 }}>
-                    <li style={{ marginBottom: '8px' }}>
-                      <Link to="/usefulness" className="sidebar-menu-link" style={getMenuItemStyle('/usefulness')}><FaLightbulb style={{ marginRight: '8px' }} />Полезности</Link>
-                    </li>
-                    <li style={{ marginBottom: '8px' }}>
-                      <Link to="/seminars" className="sidebar-menu-link" style={getMenuItemStyle('/seminars')}><FaChalkboardTeacher style={{ marginRight: '8px' }} />Семинары</Link>
-                    </li>
-                  </ul>
-
-                </div>
               </div>
             )}
           </div>
         )}
+
+        {/* Прочие практики — самостоятельная секция вне Базы знаний.
+            Семинары доступны всем, Полезности — только hasContentAccess */}
+        <div style={{ marginBottom: '15px' }}>
+          <h4 className="sidebar-section-title" style={{ fontSize: '14px', color: '#228b14', marginBottom: '10px' }}>
+            Прочие практики
+          </h4>
+          <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+            <li style={{ marginBottom: '8px' }}>
+              <Link to="/seminars" className="sidebar-menu-link" style={getMenuItemStyle('/seminars')}>
+                <FaChalkboardTeacher style={{ marginRight: '8px' }} />Семинары
+              </Link>
+            </li>
+            {hasContentAccess && (
+              <li style={{ marginBottom: '8px' }}>
+                <Link to="/usefulness" className="sidebar-menu-link" style={getMenuItemStyle('/usefulness')}>
+                  <FaLightbulb style={{ marginRight: '8px' }} />Полезности
+                </Link>
+              </li>
+            )}
+          </ul>
+        </div>
 
         {/* 👈 3. Система (Сгруппировано) */}
         <div style={{ marginBottom: '15px' }}>

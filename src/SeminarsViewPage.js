@@ -143,7 +143,8 @@ export function FragmentPlayer({ media, fragment, onClose }) {
 
 // Карточка в ленте: название, крупная главная картинка (медиа №1),
 // мелкие доп-медиа (№2+), кнопка «Раскрыть описание»
-function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
+function FeedCard({ card, expanded, onToggleExpand, onOpenMedia, forceExpand, onTitleClick, cardNumber }) {
+
   const sorted = [...(card.media || [])].sort(
     (a, b) => (a.display_order ?? 1e9) - (b.display_order ?? 1e9)
   );
@@ -190,13 +191,16 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
   // Блок с описанием — общий для обеих раскладок
   const descriptionBlock = card.description && (
     <>
-      <button onClick={onToggleExpand} style={{
-        padding: '4px 10px', background: '#e3f2fd', color: '#007bff',
-        border: '1px solid #90caf9', borderRadius: '4px', cursor: 'pointer', fontSize: '12px'
-      }}>
-        {expanded ? '− Свернуть описание' : '+ Раскрыть описание'}
-      </button>
-      {expanded && (
+      {/* В режиме 3 описания всегда раскрыты — кнопка не нужна, сворачивать нечего */}
+      {!forceExpand && (
+        <button onClick={onToggleExpand} style={{
+          padding: '4px 10px', background: '#e3f2fd', color: '#007bff',
+          border: '1px solid #90caf9', borderRadius: '4px', cursor: 'pointer', fontSize: '12px'
+        }}>
+          {expanded ? '− Свернуть описание' : '+ Раскрыть описание'}
+        </button>
+      )}
+      {(expanded || forceExpand) && (
         <div style={{
           marginTop: '10px', padding: '10px', backgroundColor: '#f8f9fa',
           borderRadius: '6px', fontSize: '14px', lineHeight: 1.5, whiteSpace: 'pre-wrap',
@@ -213,7 +217,28 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia }) {
       backgroundColor: '#fff', borderRadius: '10px', border: '1px solid #e9ecef',
       padding: '15px', marginBottom: '15px', boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
     }}>
-      <h3 style={{ margin: '0 0 10px', fontSize: '17px' }}>{card.title}</h3>
+      <h3
+        onClick={onTitleClick}
+        style={{
+          margin: '0 0 10px', fontSize: '17px', textAlign: 'left',
+          cursor: onTitleClick ? 'pointer' : 'default'
+        }}
+      >
+        {cardNumber && (
+          <span style={{ color: '#6c757d', fontWeight: 'normal', marginRight: '6px' }}>
+            {cardNumber}.
+          </span>
+        )}
+        {card.title}
+        {onTitleClick && (
+          <span style={{
+            fontSize: '12px', fontWeight: 'normal', color: '#6c757d',
+            marginLeft: '8px', whiteSpace: 'nowrap'
+          }}>
+            ▲ свернуть
+          </span>
+        )}
+      </h3>
 
       {main && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'flex-start' }}>
@@ -356,6 +381,51 @@ export default function SeminarsViewPage({ mode = 'app' }) {
   const [demoSent, setDemoSent] = useState(false);
 
 
+  // ===== Режимы отображения ленты =====
+  // 1 — только заголовки (аккордеон), 2 — карточки с кнопкой раскрытия (по умолчанию),
+  // 3 — карточки с всегда раскрытыми описаниями
+  const [viewMode, setViewModeRaw] = useState(() => Number(localStorage.getItem('seminarsViewMode')) || 2);
+  const setViewMode = (m) => {
+    setViewModeRaw(m);
+    localStorage.setItem('seminarsViewMode', String(m));
+    if (m === 1) setOpenAccordionId(null);
+  };
+  const [openAccordionId, setOpenAccordionId] = useState(null);
+    // Выпадающее меню панели: Назад + три режима + свернуть меню
+  const [menuOpen, setMenuOpen] = useState(false);
+  // Рефы на обёртки карточек режима 1 — для восстановления позиции скролла при сворачивании
+  const cardWrapRefs = useRef({});
+
+  // Открыть карточку режима 1: раскрыть её и сразу развернуть описание
+  const openAccordionCard = (cardId) => {
+    setOpenAccordionId(cardId);
+    setExpandedCards(p => ({ ...p, [cardId]: true }));
+  };
+
+  // Свернуть карточку режима 1. Позиция заголовка запоминается ДО сворачивания,
+  // а после перерисовки восстанавливается — иначе на телефоне браузер
+  // «пересаживает» скролл на якорь, и пользователь теряет место в ленте
+  const collapseAccordionCard = (cardId) => {
+    const el = cardWrapRefs.current[cardId];
+    const topBefore = el ? el.getBoundingClientRect().top : null;
+    setOpenAccordionId(null);
+    requestAnimationFrame(() => {
+      const el2 = cardWrapRefs.current[cardId];
+      if (!el2 || topBefore == null || !scrollRef.current) return;
+      const delta = el2.getBoundingClientRect().top - topBefore;
+      if (delta) scrollRef.current.scrollTop += delta;
+    });
+  };
+
+  // Узкий экран: на телефонах в кнопках разделов оставляем текст только у первых трёх
+  const [isNarrow, setIsNarrow] = useState(() => window.innerWidth < 640);
+  useEffect(() => {
+    const onResize = () => setIsNarrow(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+
 
   // загрузка списка или фида в зависимости от режима
   useEffect(() => {
@@ -431,6 +501,7 @@ export default function SeminarsViewPage({ mode = 'app' }) {
     })();
     return () => { cancelled = true; };
   }, [loadError, id]);
+
 
 
   // активный раздел — по позиции скролла (последняя секция, чей заголовок выше середины)
@@ -604,7 +675,8 @@ export default function SeminarsViewPage({ mode = 'app' }) {
               style={{
                 backgroundColor: '#fff', border: '1px solid #e9ecef', borderRadius: '10px',
                 padding: '15px', marginBottom: '12px', cursor: 'pointer',
-                boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
+                boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                textAlign: 'left'
               }}
               onMouseEnter={e => e.currentTarget.style.borderColor = '#90caf9'}
               onMouseLeave={e => e.currentTarget.style.borderColor = '#e9ecef'}
@@ -615,7 +687,7 @@ export default function SeminarsViewPage({ mode = 'app' }) {
               {s.description && (
                 <div style={{ color: '#495057', fontSize: '14px', marginBottom: '8px' }}>{s.description}</div>
               )}
-              <div style={{ fontSize: '12px', color: '#6c757d' }}>
+              <div style={{ fontSize: '12px', color: '#6c757d', textAlign: 'center' }}>
                  разделов : {s.section_count}·  карточек : {s.card_count}·  медиа : {s.media_count}·{' '}
                 {new Date(s.created_at).toLocaleDateString('ru-RU')}
               </div>
@@ -678,43 +750,119 @@ export default function SeminarsViewPage({ mode = 'app' }) {
 
 
   const seminar = feed.seminar;
+  const menuItemStyle = {
+    textAlign: 'left', padding: '8px 12px', fontSize: '14px',
+    border: 'none', borderRadius: '6px', cursor: 'pointer',
+    backgroundColor: '#fff', color: '#495057'
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* Липкая панель навигации */}
       <div style={{
         position: 'sticky', top: 0, zIndex: 100, backgroundColor: '#fff',
-        borderBottom: '1px solid #dee2e6', padding: '10px 15px', flexShrink: 0
+        borderBottom: '1px solid #dee2e6', padding: '6px 15px', flexShrink: 0
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
-          <button onClick={handleBack} style={{
-            background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#495057',
-            padding: '0 5px'
-          }} title="Вернуться к списку семинаров">
-            ✕
-          </button>
-          <div style={{ fontWeight: 'bold', fontSize: '16px', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {/* Слева оставляем место под кнопку сайдбара Ларчика — заголовок начинается правее,
+              в две строки (line-clamp 2) */}
+          <div style={{
+            fontWeight: 'bold', fontSize: '15px', flex: 1, paddingLeft: '50px',
+            lineHeight: 1.25,
+            display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2,
+            overflow: 'hidden'
+          }}>
             {seminar.title}
             {activeSectionId && (
-              <span style={{ fontWeight: 'normal', color: '#6c757d', marginLeft: '8px', fontSize: '13px' }}>
-                — {feed.sections.find(s => s.id === activeSectionId)?.title}
+              <span style={{ fontWeight: 'normal', color: '#6c757d', fontSize: '13px' }}>
+                {' '}— {feed.sections.find(s => s.id === activeSectionId)?.title}
               </span>
             )}
           </div>
+          <button onClick={() => setMenuOpen(p => !p)} title="Меню" style={{
+            background: 'none', border: 'none', cursor: 'pointer',
+            fontSize: '22px', color: '#495057', padding: '4px 8px', lineHeight: 1,
+            flexShrink: 0, position: 'relative', zIndex: 201
+          }}>
+            ⋮
+          </button>
+
+          {/* Прозрачная плёнка на весь экран: ловит клик мимо меню и закрывает его */}
+          {menuOpen && (
+            <div
+              onClick={() => setMenuOpen(false)}
+              style={{ position: 'fixed', inset: 0, zIndex: 199 }}
+            />
+          )}
+
+          {menuOpen && (
+            <div style={{
+              position: 'absolute', top: '100%', right: 0, zIndex: 200,
+              backgroundColor: '#fff', border: '1px solid #dee2e6', borderRadius: '8px',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.15)', padding: '8px',
+              display: 'flex', flexDirection: 'column', gap: '6px', minWidth: '220px'
+            }}>
+              {mode === 'app' && (
+                <button onClick={() => { setMenuOpen(false); handleBack(); }} style={menuItemStyle}>
+                  ← К списку семинаров
+                </button>
+              )}
+              {[
+                { id: 1, label: '☰ Только заголовки' },
+                { id: 2, label: '▦ Карточки' },
+                { id: 3, label: '▤ Карточки с описаниями' },
+              ].map(m => (
+                <button key={m.id}
+                  onClick={() => { setViewMode(m.id); setMenuOpen(false); }}
+                  style={{
+                    ...menuItemStyle,
+                    background: viewMode === m.id ? '#e3f2fd' : '#fff',
+                    color: viewMode === m.id ? '#007bff' : '#495057',
+                    fontWeight: viewMode === m.id ? 'bold' : 'normal'
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         {feed.sections.length > 0 && (
           <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
-            {feed.sections.map((sec, i) => (
-              <button key={sec.id} onClick={() => goToSection(sec.id)} style={{
-                padding: '4px 10px', fontSize: '12px', whiteSpace: 'nowrap', cursor: 'pointer',
-                borderRadius: '14px',
-                background: sec.id === activeSectionId ? '#007bff' : '#e9ecef',
-                color: sec.id === activeSectionId ? '#fff' : '#495057',
-                border: 'none'
-              }}>
-                {i + 1}. {sec.title}
-              </button>
-            ))}
+            {feed.sections.map((sec, i) => {
+              // Длина подписи: на десктопе все до 30 символов, активная до 50;
+              // на телефоне активная до 15, соседние (до и после активного) до 10,
+              // остальные — только номер раздела
+              const activeIdx = feed.sections.findIndex(s => s.id === activeSectionId);
+              const isActive = sec.id === activeSectionId;
+              // Пока активный раздел не определён (верх ленты, до первого клика),
+              // считаем «активной зоной» первые три кнопки — иначе на телефоне
+              // панель выглядит столбиком цифр
+              const fallbackZone = activeIdx === -1 && i < 3;
+              const maxLen = !isNarrow
+                ? (isActive ? 50 : 30)
+                : (isActive
+                    ? 15
+                    : (activeIdx !== -1 && Math.abs(i - activeIdx) === 1) || fallbackZone
+                      ? 10
+                      : 0);
+              const label = maxLen > 0
+                ? `${i + 1}. ${sec.title.length > maxLen ? sec.title.slice(0, maxLen).trimEnd() + '…' : sec.title}`
+                : String(i + 1);
+              return (
+                <button key={sec.id} onClick={() => goToSection(sec.id)} title={sec.title}
+                  style={{
+                    padding: '2px 8px', fontSize: '11px', whiteSpace: 'nowrap', cursor: 'pointer',
+                    flexShrink: 0,
+                    borderRadius: '14px',
+                    background: isActive ? '#007bff' : '#e9ecef',
+                    color: isActive ? '#fff' : '#495057',
+                    border: 'none'
+                  }}>
+                  {label}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -731,31 +879,77 @@ export default function SeminarsViewPage({ mode = 'app' }) {
           </div>
         )}
         {seminar.description && (
-          <div style={{ color: '#495057', fontSize: '14px', marginBottom: '15px' }}>{seminar.description}</div>
+          <div style={{ color: '#495057', fontSize: '14px', marginBottom: '15px', textAlign: 'left' }}>
+            {seminar.description}
+          </div>
         )}
         {feed.sections.length === 0 && (
           <div style={{ color: '#666' }}>В семинаре пока нет разделов.</div>
         )}
         {feed.sections.map((sec, i) => (
           <div key={sec.id} ref={el => (sectionRefs.current[sec.id] = el)} style={{ scrollMarginTop: '110px' }}>
-            <h2 style={{ fontSize: '18px', margin: '10px 0 10px', color: '#212529' }}>
+            <h2 style={{
+              fontSize: '19px', margin: '18px 0 10px', color: '#004085',
+              textAlign: 'left', fontWeight: 'bold',
+              padding: '6px 10px', backgroundColor: '#e7f1ff', borderRadius: '6px'
+            }}>
               {i + 1}. {sec.title}
             </h2>
             {sec.description && (
-              <div style={{ color: '#6c757d', fontSize: '13px', marginBottom: '10px' }}>{sec.description}</div>
+              <div style={{ color: '#6c757d', fontSize: '13px', marginBottom: '10px', textAlign: 'left' }}>
+                {sec.description}
+              </div>
             )}
             {sec.cards.length === 0 && (
               <div style={{ color: '#999', fontSize: '13px', marginBottom: '10px' }}>Карточек пока нет.</div>
-            )}
-            {sec.cards.map(card => (
-              <FeedCard
-                key={card.id}
-                card={card}
-                expanded={!!expandedCards[card.id]}
-                onToggleExpand={() => setExpandedCards(p => ({ ...p, [card.id]: !p[card.id] }))}
-                onOpenMedia={handleOpenMedia}
-              />
-            ))}
+            )}    
+            {/* Отображение карточек в разных режимах */}
+            {sec.cards.map((card, j) => {
+              const cardNumber = `${i + 1}.${j + 1}`;
+              if (viewMode === 1) {
+                const isOpen = openAccordionId === card.id;
+                return (
+                  <div key={card.id}
+                    ref={el => (cardWrapRefs.current[card.id] = el)}
+                    style={{ scrollMarginTop: '110px' }}
+                  >
+                    {isOpen ? (
+                      <FeedCard
+                        card={card}
+                        cardNumber={cardNumber}
+                        expanded={!!expandedCards[card.id]}
+                        onToggleExpand={() => setExpandedCards(p => ({ ...p, [card.id]: !p[card.id] }))}
+                        onTitleClick={() => collapseAccordionCard(card.id)}
+                        onOpenMedia={handleOpenMedia}
+                      />
+                    ) : (
+                      <div
+                        onClick={() => openAccordionCard(card.id)}
+                        style={{
+                          backgroundColor: '#fff', border: '1px solid #dee2e6', borderRadius: '8px',
+                          padding: '12px 15px', marginBottom: '8px', cursor: 'pointer',
+                          fontSize: '14px', fontWeight: 'bold', color: '#212529',
+                          textAlign: 'left'
+                        }}
+                      >
+                        {cardNumber}. {card.title}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              return (
+                <FeedCard
+                  key={card.id}
+                  card={card}
+                  cardNumber={cardNumber}
+                  expanded={viewMode === 3 ? true : !!expandedCards[card.id]}
+                  forceExpand={viewMode === 3}
+                  onToggleExpand={() => setExpandedCards(p => ({ ...p, [card.id]: !p[card.id] }))}
+                  onOpenMedia={handleOpenMedia}
+                />
+              );
+            })}
           </div>
         ))}
 

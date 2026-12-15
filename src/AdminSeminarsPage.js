@@ -600,7 +600,7 @@ export default function AdminSeminarsPage() {
       {/* Дерево семинаров */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         {seminars.map(seminar => (
-          <div key={seminar.id} style={{ border: '1px solid #dee2e6', borderRadius: '8px', backgroundColor: 'white', overflow: 'hidden' }}>
+          <div key={seminar.id} style={{ border: '1px solid #dee2e6', borderRadius: '8px', backgroundColor: 'white', overflow: 'hidden', textAlign: 'left' }}>
             
             {/* Заголовок семинара */}
             <div 
@@ -613,7 +613,12 @@ export default function AdminSeminarsPage() {
                   {seminar.title}
                 </div>
                 {seminar.description && (
-                  <div style={{ fontSize: '12px', color: '#6c757d', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '300px' }}>
+                  <div style={{
+                    fontSize: '12px', color: '#6c757d', textAlign: 'left',
+                    overflow: 'hidden', textOverflow: 'ellipsis',
+                    display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3,
+                    minWidth: 0, flex: '1 1 200px'
+                  }}>
                     {seminar.description}
                   </div>
                 )}
