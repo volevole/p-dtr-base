@@ -48,6 +48,7 @@ function MuscleSelector({ selectedIds, onToggle, searchTerm, onSearchChange, ite
                 type="checkbox"
                 checked={selectedIds.includes(item.id)}
                 onChange={() => onToggle(item.id)}
+                onClick={(e) => e.stopPropagation()}
                 style={{ marginRight: '10px' }}
               />
               <div>
@@ -109,6 +110,7 @@ function GroupSelector({ selectedIds, onToggle, searchTerm, onSearchChange, item
                 type="checkbox"
                 checked={selectedIds.includes(item.id)}
                 onChange={() => onToggle(item.id)}
+                onClick={(e) => e.stopPropagation()}
                 style={{ marginRight: '10px' }}
               />
               <div style={{ flex: 1 }}>
@@ -180,6 +182,7 @@ function RelationshipSelector({ selectedIds, onToggle, searchTerm, onSearchChang
                     type="checkbox"
                     checked={selectedIds.includes(item.id)}
                     onChange={() => onToggle(item.id)}
+                    onClick={(e) => e.stopPropagation()}
                     style={{ marginRight: '10px' }}
                   />
                   <div>
@@ -300,6 +303,14 @@ function DysfunctionEditPage() {
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
+    const assertSuccess = async (res, label) => {
+    let data = {};
+    try { data = await res.json(); } catch { /* не JSON — напр. 404 HTML */ }
+    if (!res.ok || data.success === false) {
+      throw new Error(`${label}: ${data.error || `HTTP ${res.status}`}`);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -316,34 +327,51 @@ function DysfunctionEditPage() {
 
       // 2. Обновляем связи с мышцами
       // Удаляем старые
-      await fetch(`${API_URL}/api/dysfunctions/${id}/muscles`, { method: 'DELETE' });
-      // Добавляем новые
+      await assertSuccess(
+        await fetch(`${API_URL}/api/dysfunctions/${id}/muscles`, { method: 'DELETE' }),
+        'Не удалось очистить связи с мышцами'
+      );
       if (selectedMuscles.length > 0) {
-        await fetch(`${API_URL}/api/dysfunctions/${id}/muscles`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ muscleIds: selectedMuscles })
-        });
+        await assertSuccess(
+          await fetch(`${API_URL}/api/dysfunctions/${id}/muscles`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ muscleIds: selectedMuscles })
+          }),
+          'Не удалось сохранить связи с мышцами'
+        );
       }
 
       // 3. Обновляем связи с группами
-      await fetch(`${API_URL}/api/dysfunctions/${id}/muscle-groups`, { method: 'DELETE' });
+      await assertSuccess(
+        await fetch(`${API_URL}/api/dysfunctions/${id}/muscle-groups`, { method: 'DELETE' }),
+        'Не удалось очистить связи с группами мышц'
+      );
       if (selectedGroups.length > 0) {
-        await fetch(`${API_URL}/api/dysfunctions/${id}/muscle-groups`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ groupIds: selectedGroups })
-        });
+        await assertSuccess(
+          await fetch(`${API_URL}/api/dysfunctions/${id}/muscle-groups`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ groupIds: selectedGroups })
+          }),
+          'Не удалось сохранить связи с группами мышц'
+        );
       }
 
       // 4. Обновляем связи с взаимоотношениями
-      await fetch(`${API_URL}/api/dysfunctions/${id}/relationships`, { method: 'DELETE' });
+      await assertSuccess(
+        await fetch(`${API_URL}/api/dysfunctions/${id}/relationships`, { method: 'DELETE' }),
+        'Не удалось очистить связи с взаимоотношениями'
+      );
       if (selectedRelationships.length > 0) {
-        await fetch(`${API_URL}/api/dysfunctions/${id}/relationships`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ relationshipIds: selectedRelationships })
-        });
+        await assertSuccess(
+          await fetch(`${API_URL}/api/dysfunctions/${id}/relationships`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ relationshipIds: selectedRelationships })
+          }),
+          'Не удалось сохранить связи с взаимоотношениями'
+        );
       }
 
       alert('Дисфункция успешно обновлена!');

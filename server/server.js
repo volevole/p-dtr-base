@@ -2218,6 +2218,61 @@ app.get('/api/dysfunctions/:id', async (req, res) => {
   }
 });
 
+// DELETE /api/dysfunctions/:id/muscle-groups — удалить все связи с группами мышц
+app.delete('/api/dysfunctions/:id/muscle-groups', async (req, res) => {
+  const client = await connectDB();
+  const { id } = req.params;
+  try {
+    await client.query('DELETE FROM muscle_group_dysfunctions WHERE dysfunction_id = $1', [id]);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/dysfunctions/:id/muscle-groups — добавить связи с группами мышц
+app.post('/api/dysfunctions/:id/muscle-groups', async (req, res) => {
+  const client = await connectDB();
+  const { id } = req.params;
+  const { groupIds } = req.body;
+  try {
+    for (const groupId of groupIds) {
+      await client.query('INSERT INTO muscle_group_dysfunctions (dysfunction_id, group_id) VALUES ($1, $2)', [id, groupId]);
+    }
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// DELETE /api/dysfunctions/:id/relationships — удалить все связи с взаимоотношениями
+app.delete('/api/dysfunctions/:id/relationships', async (req, res) => {
+  const client = await connectDB();
+  const { id } = req.params;
+  try {
+    await client.query('DELETE FROM synergists_dysfunction WHERE dysfunction_id = $1', [id]);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/dysfunctions/:id/relationships — добавить связи с взаимоотношениями
+app.post('/api/dysfunctions/:id/relationships', async (req, res) => {
+  const client = await connectDB();
+  const { id } = req.params;
+  const { relationshipIds } = req.body;
+  try {
+    for (const relationshipId of relationshipIds) {
+      await client.query('INSERT INTO synergists_dysfunction (dysfunction_id, relationship_id) VALUES ($1, $2)', [id, relationshipId]);
+    }
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+
 // ========== ИНСТРУМЕНТЫ (TOOLS) ==========
 
 // PUT /api/tools/reorder — переупорядочивание инструментов
