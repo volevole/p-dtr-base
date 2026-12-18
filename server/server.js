@@ -2042,16 +2042,17 @@ app.put('/api/dysfunctions/:id', async (req, res) => {
   const { id } = req.params;
   const { 
     name, description, visual_diagnosis, provocations_text, 
-    receptor_1, receptor_2, display_order 
+    main_algorithm, receptor_1, receptor_2, display_order 
   } = req.body;
   try {
     const result = await client.query(
       `UPDATE dysfunctions 
        SET name = $1, description = $2, visual_diagnosis = $3, provocations_text = $4,
-           receptor_1 = $5, receptor_2 = $6, display_order = $7, updated_at = NOW()
-       WHERE id = $8 RETURNING id`,
+           main_algorithm = $5, receptor_1 = $6, receptor_2 = $7,
+           display_order = $8, updated_at = NOW()
+       WHERE id = $9 RETURNING id`,
       [name || '', description || '', visual_diagnosis || '', 
-       provocations_text || '', receptor_1 || '', receptor_2 || '', 
+       provocations_text || '', main_algorithm || '', receptor_1 || '', receptor_2 || '', 
        display_order || 0, id]
     );
     if (result.rowCount === 0) {

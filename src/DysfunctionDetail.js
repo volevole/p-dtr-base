@@ -239,7 +239,7 @@ function DysfunctionDetail() {
             <div>
               <div style={infoCardStyle}>
                 <h3 style={sectionTitleStyle}>Описание дисфункции</h3>
-                <div style={{ lineHeight: '1.6', fontSize: '16px' }}>
+                <div style={{ lineHeight: '1.6', fontSize: '16px', textAlign: 'left' }}>
                   {renderMultilineText(dysfunction.description)}
                 </div>
               </div>
@@ -247,21 +247,21 @@ function DysfunctionDetail() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '20px' }}>
                 <div style={infoCardStyle}>
                   <h3 style={sectionTitleStyle}>👁️ Визуальная диагностика</h3>
-                  <div style={{ lineHeight: '1.6' }}>
+                  <div style={{ lineHeight: '1.6', textAlign: 'left' }}>
                     {renderMultilineText(dysfunction.visual_diagnosis)}
                   </div>
                 </div>
 
                 <div style={infoCardStyle}>
                   <h3 style={sectionTitleStyle}>🧪 Провокации</h3>
-                  <div style={{ lineHeight: '1.6' }}>
+                  <div style={{ lineHeight: '1.6', textAlign: 'left' }}>
                     {renderMultilineText(dysfunction.provocations_text)}
                   </div>
                 </div>
 
                 <div style={infoCardStyle}>
                   <h3 style={sectionTitleStyle}>⚙️ Алгоритм диагностики</h3>
-                  <div style={{ lineHeight: '1.6' }}>
+                  <div style={{ lineHeight: '1.6', textAlign: 'left' }}>
                     {renderMultilineText(dysfunction.main_algorithm)}
                   </div>
                 </div>
@@ -271,13 +271,13 @@ function DysfunctionDetail() {
                   <div style={{ display: 'grid', gap: '15px' }}>
                     <div>
                       <h4 style={{ marginBottom: '5px', color: '#495057', fontSize: '16px' }}>Рецептор 1:</h4>
-                      <div style={{ backgroundColor: '#e9f5ff', padding: '10px', borderRadius: '4px', borderLeft: '4px solid #007bff' }}>
+                      <div style={{ backgroundColor: '#e9f5ff', padding: '10px', borderRadius: '4px', borderLeft: '4px solid #007bff', textAlign: 'left' }}>
                         {dysfunction.receptor_1 || <span style={{ color: '#999', fontStyle: 'italic' }}>Не указан</span>}
                       </div>
                     </div>
                     <div>
                       <h4 style={{ marginBottom: '5px', color: '#495057', fontSize: '16px' }}>Рецептор 2:</h4>
-                      <div style={{ backgroundColor: '#e9f5ff', padding: '10px', borderRadius: '4px', borderLeft: '4px solid #007bff' }}>
+                      <div style={{ backgroundColor: '#e9f5ff', padding: '10px', borderRadius: '4px', borderLeft: '4px solid #007bff', textAlign: 'left' }}>
                         {dysfunction.receptor_2 || <span style={{ color: '#999', fontStyle: 'italic' }}>Не указан</span>}
                       </div>
                     </div>
