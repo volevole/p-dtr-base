@@ -1,6 +1,7 @@
 // src/OrganEditPage.js
 import React from 'react';
 import { createEntityEdit } from './factories/EntityEditFactory';
+import { FormattedTextarea } from './components/RichText';
 
 // Компонент для дополнительных полей органа
 function OrganFormFields({ formData, handleChange, isNew, entity }) {
@@ -40,7 +41,7 @@ function OrganFormFields({ formData, handleChange, isNew, entity }) {
 
       <div className="form-section">
         <label>Описание</label>
-        <textarea
+        <FormattedTextarea
           name="description"
           value={formData.description || ''}
           onChange={handleChange}
@@ -50,7 +51,7 @@ function OrganFormFields({ formData, handleChange, isNew, entity }) {
 
       <div className="form-section">
         <label>Функции</label>
-        <textarea
+        <FormattedTextarea
           name="functions"
           value={formData.functions || ''}
           onChange={handleChange}
@@ -61,7 +62,7 @@ function OrganFormFields({ formData, handleChange, isNew, entity }) {
 
       <div className="form-section">
         <label>Симптомы при дисфункции</label>
-        <textarea
+        <FormattedTextarea
           name="symptoms"
           value={formData.symptoms || ''}
           onChange={handleChange}
@@ -71,7 +72,7 @@ function OrganFormFields({ formData, handleChange, isNew, entity }) {
 
       <div className="form-section">
         <label>Диагностика</label>
-        <textarea
+        <FormattedTextarea
           name="diagnostic"
           value={formData.diagnostic || ''}
           onChange={handleChange}
@@ -81,7 +82,7 @@ function OrganFormFields({ formData, handleChange, isNew, entity }) {
 
       <div className="form-section">
         <label>Лечение</label>
-        <textarea
+        <FormattedTextarea
           name="treatment"
           value={formData.treatment || ''}
           onChange={handleChange}
@@ -91,7 +92,7 @@ function OrganFormFields({ formData, handleChange, isNew, entity }) {
 
       <div className="form-section">
         <label>Примечания</label>
-        <textarea
+        <FormattedTextarea
           name="notes"
           value={formData.notes || ''}
           onChange={handleChange}

@@ -4,6 +4,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import API_URL from './config/api';
 import MediaManager from './MediaManager';
 import { useAuth } from './context/AuthContext'; // 👈 ДОБАВИЛИ ИМПОРТ
+import { renderRichText} from './components/RichText';
 
 function DysfunctionDetail() {
   const { id } = useParams();
@@ -130,13 +131,27 @@ function DysfunctionDetail() {
   if (!dysfunction) return <div style={{ padding: '2rem' }}>Дисфункция не найдена</div>;
 
   // Функция для отображения многострочного текста
+  // Разметка внутри строки: **жирный**, *курсив*, ~~зачёркнутый~~
+  const renderInline = (line) => {
+    const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~)/g);
+    return parts.map((part, i) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4)
+        return <strong key={i}>{part.slice(2, -2)}</strong>;
+      if (part.startsWith('*') && part.endsWith('*') && part.length > 2)
+        return <em key={i}>{part.slice(1, -1)}</em>;
+      if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4)
+        return <s key={i}>{part.slice(2, -2)}</s>;
+      return part;
+    });
+  };
+
   const renderMultilineText = (text) => {
     if (!text) return <span style={{ color: '#999', fontStyle: 'italic' }}>Не указано</span>;
-    
-    return text.split('\n').map((line, index) => (
+    const lines = text.split('\n');
+    return lines.map((line, index) => (
       <React.Fragment key={index}>
-        {line}
-        {index < text.split('\n').length - 1 && <br />}
+        {renderInline(line)}
+        {index < lines.length - 1 && <br />}
       </React.Fragment>
     ));
   };
@@ -240,7 +255,7 @@ function DysfunctionDetail() {
               <div style={infoCardStyle}>
                 <h3 style={sectionTitleStyle}>Описание дисфункции</h3>
                 <div style={{ lineHeight: '1.6', fontSize: '16px', textAlign: 'left' }}>
-                  {renderMultilineText(dysfunction.description)}
+                    {renderRichText(dysfunction.description)}
                 </div>
               </div>
 
@@ -248,21 +263,21 @@ function DysfunctionDetail() {
                 <div style={infoCardStyle}>
                   <h3 style={sectionTitleStyle}>👁️ Визуальная диагностика</h3>
                   <div style={{ lineHeight: '1.6', textAlign: 'left' }}>
-                    {renderMultilineText(dysfunction.visual_diagnosis)}
+                    {renderRichText(dysfunction.visual_diagnosis)}
                   </div>
                 </div>
 
                 <div style={infoCardStyle}>
                   <h3 style={sectionTitleStyle}>🧪 Провокации</h3>
                   <div style={{ lineHeight: '1.6', textAlign: 'left' }}>
-                    {renderMultilineText(dysfunction.provocations_text)}
+                    {renderRichText(dysfunction.provocations_text)}
                   </div>
                 </div>
 
                 <div style={infoCardStyle}>
                   <h3 style={sectionTitleStyle}>⚙️ Алгоритм диагностики</h3>
                   <div style={{ lineHeight: '1.6', textAlign: 'left' }}>
-                    {renderMultilineText(dysfunction.main_algorithm)}
+                    {renderRichText(dysfunction.main_algorithm)}
                   </div>
                 </div>
 
@@ -272,13 +287,13 @@ function DysfunctionDetail() {
                     <div>
                       <h4 style={{ marginBottom: '5px', color: '#495057', fontSize: '16px' }}>Рецептор 1:</h4>
                       <div style={{ backgroundColor: '#e9f5ff', padding: '10px', borderRadius: '4px', borderLeft: '4px solid #007bff', textAlign: 'left' }}>
-                        {dysfunction.receptor_1 || <span style={{ color: '#999', fontStyle: 'italic' }}>Не указан</span>}
+                        {renderRichText(dysfunction.receptor_1, 'Не указан')}
                       </div>
                     </div>
                     <div>
                       <h4 style={{ marginBottom: '5px', color: '#495057', fontSize: '16px' }}>Рецептор 2:</h4>
                       <div style={{ backgroundColor: '#e9f5ff', padding: '10px', borderRadius: '4px', borderLeft: '4px solid #007bff', textAlign: 'left' }}>
-                        {dysfunction.receptor_2 || <span style={{ color: '#999', fontStyle: 'italic' }}>Не указан</span>}
+                        {renderRichText(dysfunction.receptor_2, 'Не указан')}
                       </div>
                     </div>
                   </div>

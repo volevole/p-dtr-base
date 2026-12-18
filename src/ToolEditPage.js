@@ -1,255 +1,34 @@
 // ToolEditPage.js
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import MediaManager from './MediaManager';
-import API_URL from './config/api';
+import React from 'react';
+import { createEntityEdit } from './factories/EntityEditFactory';
 
-function ToolEditPage() {
-  const { id } = useParams();
-  const navigate = useNavigate();
-  const isNew = id === 'new';
-  
-  const [tool, setTool] = useState(null);
-  const [loading, setLoading] = useState(!isNew);
-  const [saving, setSaving] = useState(false);
-  
-  const [formData, setFormData] = useState({
-    name: '',
-    description: '',
-    display_order: 0
-  });
-
-  useEffect(() => {
-    if (!isNew && id) {
-      fetchToolData();
-    } else {
-      setLoading(false);
+const ToolEditPage = createEntityEdit({
+  entityName: 'Инструмент',
+  entityType: 'tool',
+  tableName: 'tools',
+  pageTitleEdit: (entity) => `Редактирование инструмента: ${entity?.name}`,
+  fields: [
+    {
+      name: 'name',
+      label: 'Наименование инструмента',
+      required: true,
+      placeholder: 'Например: Микроскоп, Стетоскоп, Нож хирургический...'
+    },
+    {
+      name: 'description',
+      label: 'Подробное описание',
+      type: 'textarea',
+      rows: 8,
+      placeholder: 'Опишите назначение, особенности использования, характеристики инструмента...'
+    },
+    {
+      name: 'display_order',
+      label: 'Порядок отображения',
+      type: 'number',
+      defaultValue: 0
     }
-  }, [id, isNew]);
-
-  const fetchToolData = async () => {
-    try {
-      setLoading(true);
-      
-      const response = await fetch(`${API_URL}/api/tools/${id}`);
-      const result = await response.json();
-
-      if (!result.success) throw new Error(result.error);
-
-      if (result.data) {
-        setTool(result.data);
-        setFormData({
-          name: result.data.name || '',
-          description: result.data.description || '',
-          display_order: result.data.display_order || 0
-        });
-      }
-    } catch (error) {
-      console.error('Error loading tool:', error);
-      alert('Ошибка загрузки данных: ' + error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: name === 'display_order' ? parseInt(value) || 0 : value
-    }));
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setSaving(true);
-
-    try {
-      let url, method, successMessage;
-
-      if (isNew) {
-        url = `${API_URL}/api/tools`;
-        method = 'POST';
-        successMessage = 'Инструмент успешно создан!';
-      } else {
-        url = `${API_URL}/api/tools/${id}`;
-        method = 'PUT';
-        successMessage = 'Инструмент успешно обновлен!';
-      }
-
-      const response = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
-      });
-
-      const result = await response.json();
-
-      if (!result.success) throw new Error(result.error);
-
-      alert(successMessage);
-      
-      if (isNew && result.id) {
-        navigate(`/tool/${result.id}`);
-      } else {
-        navigate(`/tool/${id}`);
-      }
-    } catch (error) {
-      console.error('Error saving tool:', error);
-      alert('Ошибка при сохранении: ' + error.message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (loading) return <div style={{ padding: '2rem' }}>Загрузка...</div>;
-  if (!isNew && !tool && !loading) return <div style={{ padding: '2rem' }}>Инструмент не найден</div>;
-
-  const pageTitle = isNew ? 'Создание нового инструмента' : `Редактирование инструмента: ${tool?.name}`;
-  const backLink = isNew ? '/tools' : `/tool/${id}`;
-
-  return (
-    <div className="edit-page" style={{ maxWidth: '1000px', margin: '0 auto', padding: '20px' }}>
-      <div style={{ marginBottom: '20px' }}>
-        <Link to={backLink}>← Назад</Link>
-      </div>
-
-      <h2>{pageTitle}</h2>
-
-      <form onSubmit={handleSubmit} style={{ marginBottom: '40px' }}>
-        <div style={{ 
-          backgroundColor: '#f8f9fa', 
-          padding: '20px', 
-          borderRadius: '8px',
-          marginBottom: '20px'
-        }}>
-          <h3>Основная информация</h3>
-          
-          <div style={{ marginBottom: '15px' }}>
-            <label style={{ display: 'block', marginBottom: '5px' }}>
-              Наименование инструмента: *
-            </label>
-            <input
-              type="text"
-              name="name"
-              value={formData.name}
-              onChange={handleInputChange}
-              style={{ width: '100%', padding: '8px', fontSize: '16px' }}
-              required
-              placeholder="Например: Микроскоп, Стетоскоп, Нож хирургический..."
-            />
-          </div>
-
-          <div style={{ marginBottom: '15px' }}>
-            <label style={{ display: 'block', marginBottom: '5px' }}>
-              Порядок отображения:
-            </label>
-            <input
-              type="number"
-              name="display_order"
-              value={formData.display_order}
-              onChange={handleInputChange}
-              style={{ width: '100%', padding: '8px', fontSize: '16px' }}
-              min="0"
-            />
-            <small style={{ color: '#6c757d' }}>Чем меньше число, тем выше в списке</small>
-          </div>
-        </div>
-
-        <div style={{ marginBottom: '20px' }}>
-          <h3>Описание инструмента</h3>
-          <div style={{ marginBottom: '15px' }}>
-            <label style={{ display: 'block', marginBottom: '5px' }}>
-              Подробное описание:
-            </label>
-            <textarea
-              name="description"
-              value={formData.description}
-              onChange={handleInputChange}
-              style={{ 
-                width: '100%', 
-                padding: '8px', 
-                fontSize: '16px',
-                minHeight: '200px',
-                resize: 'vertical'
-              }}
-              placeholder="Опишите назначение, особенности использования, характеристики инструмента..."
-            />
-          </div>
-        </div>
-
-        <div style={{ 
-          display: 'flex', 
-          gap: '15px',
-          justifyContent: 'flex-end',
-          borderTop: '1px solid #dee2e6',
-          paddingTop: '20px'
-        }}>
-          <button
-            type="button"
-            onClick={() => navigate(backLink)}
-            style={{
-              padding: '10px 20px',
-              backgroundColor: '#6c757d',
-              color: 'white',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              fontSize: '16px'
-            }}
-          >
-            Отмена
-          </button>
-          
-          <button
-            type="submit"
-            disabled={saving}
-            style={{
-              padding: '10px 20px',
-              backgroundColor: saving ? '#6c757d' : '#28a745',
-              color: 'white',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: saving ? 'not-allowed' : 'pointer',
-              fontSize: '16px'
-            }}
-          >
-            {saving ? 'Сохранение...' : (isNew ? 'Создать инструмент' : 'Сохранить изменения')}
-          </button>
-        </div>
-      </form>
-
-      {!isNew && tool && (
-        <div style={{ marginTop: '30px' }}>
-          <h3>Медиафайлы инструмента</h3>
-          <MediaManager 
-            entityType="tool"
-            entityId={id}
-            entityName={tool.name}
-          />
-        </div>
-      )}
-
-      {!isNew && tool && (
-        <div style={{ 
-          marginTop: '30px', 
-          padding: '15px',
-          backgroundColor: '#f8f9fa',
-          borderRadius: '8px',
-          fontSize: '14px',
-          color: '#6c757d'
-        }}>
-          <p><strong>ID:</strong> {tool.id}</p>
-          {tool.created_at && (
-            <p><strong>Создан:</strong> {new Date(tool.created_at).toLocaleString('ru-RU')}</p>
-          )}
-          {tool.updated_at && (
-            <p><strong>Обновлен:</strong> {new Date(tool.updated_at).toLocaleString('ru-RU')}</p>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+  ],
+  hasMedia: true
+});
 
 export default ToolEditPage;

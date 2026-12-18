@@ -3,6 +3,8 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import MediaManager from './MediaManager';
 import API_URL from './config/api';
+import { renderRichText, FormattedTextarea } from './components/RichText';
+
 
 // Компонент для выбора мышц
 function MuscleSelector({ selectedIds, onToggle, searchTerm, onSearchChange, items }) {
@@ -424,33 +426,33 @@ function DysfunctionEditPage() {
 
           <div style={{ marginBottom: '15px' }}>
             <label style={{ display: 'block', marginBottom: '5px', fontWeight: '500' }}>Описание</label>
-            <textarea name="description" value={formData.description} onChange={handleInputChange} rows={6} style={{ width: '100%', padding: '10px' }} />
+            <FormattedTextarea name="description" value={formData.description} onChange={handleInputChange} rows={6} style={{ width: '100%', padding: '10px' }} />
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '15px' }}>
             <div>
               <label>Визуальная диагностика</label>
-              <textarea name="visual_diagnosis" value={formData.visual_diagnosis} onChange={handleInputChange} rows={4} style={{ width: '100%', padding: '10px' }} />
+              <FormattedTextarea name="visual_diagnosis" value={formData.visual_diagnosis} onChange={handleInputChange} rows={4} style={{ width: '100%', padding: '10px' }} />
             </div>
             <div>
               <label>Провокации</label>
-              <textarea name="provocations_text" value={formData.provocations_text} onChange={handleInputChange} rows={4} style={{ width: '100%', padding: '10px' }} />
+              <FormattedTextarea name="provocations_text" value={formData.provocations_text} onChange={handleInputChange} rows={4} style={{ width: '100%', padding: '10px' }} />              
             </div>
           </div>
 
           <div style={{ marginBottom: '15px' }}>
             <label>Основной алгоритм</label>
-            <textarea name="main_algorithm" value={formData.main_algorithm} onChange={handleInputChange} rows={6} style={{ width: '100%', padding: '10px' }} />
+              <FormattedTextarea name="main_algorithm" value={formData.main_algorithm} onChange={handleInputChange} rows={6} style={{ width: '100%', padding: '10px' }} />            
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '15px' }}>
             <div>
               <label>Рецептор 1</label>
-              <input type="text" name="receptor_1" value={formData.receptor_1} onChange={handleInputChange} style={{ width: '100%', padding: '10px' }} />
+              <FormattedTextarea name="receptor_1" value={formData.receptor_1} onChange={handleInputChange} rows={1} style={{ width: '100%', padding: '10px' }} />
             </div>
             <div>
               <label>Рецептор 2</label>
-              <input type="text" name="receptor_2" value={formData.receptor_2} onChange={handleInputChange} style={{ width: '100%', padding: '10px' }} />
+              <FormattedTextarea name="receptor_2" value={formData.receptor_2} onChange={handleInputChange} rows={1} style={{ width: '100%', padding: '10px' }} />
             </div>
           </div>
 

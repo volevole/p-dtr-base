@@ -3,7 +3,8 @@ import React, { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import API_URL from '../config/api';
 import MediaManager from '../MediaManager';
-import { useAuth } from '../context/AuthContext'; // 👈 ДОБАВИЛИ ИМПОРТ
+import { useAuth } from '../context/AuthContext';
+import { renderRichText } from '../components/RichText';
 
 export function createEntityDetail(config) {
   return function EntityDetailComponent() {
@@ -89,12 +90,19 @@ export function createEntityDetail(config) {
             <tbody>
               {fields.map(field => {
                 const value = entity[field.name];
-                if (!value && value !== 0) return null;
+                if (value === null || value === undefined || value === '') return null;
                 return (
                   <tr key={field.name}>
                     <td className="detail-label">{field.label}:</td>
-                    <td className={`detail-value ${field.type === 'textarea' ? 'description-text' : ''}`}>
-                      {field.render ? field.render(value, entity) : value}
+                    <td
+                      className={`detail-value ${field.type === 'textarea' ? 'description-text' : ''}`}
+                      style={{ textAlign: 'left' }}
+                    >
+                      {field.render
+                        ? field.render(value, entity)
+                        : field.type === 'textarea'
+                          ? renderRichText(value)
+                          : value}
                     </td>
                   </tr>
                 );
@@ -105,12 +113,19 @@ export function createEntityDetail(config) {
           <div className="mobile-detail">
             {fields.map(field => {
               const value = entity[field.name];
-              if (!value && value !== 0) return null;
+              if (value === null || value === undefined || value === '') return null;
               return (
                 <div key={field.name} className="mobile-detail-item">
                   <span className="mobile-detail-label">{field.label}:</span>
-                  <span className={`mobile-detail-value ${field.type === 'textarea' ? 'description-text' : ''}`}>
-                    {field.render ? field.render(value, entity) : value}
+                  <span
+                    className={`mobile-detail-value ${field.type === 'textarea' ? 'description-text' : ''}`}
+                    style={{ textAlign: 'left', display: 'block' }}
+                  >
+                    {field.render
+                      ? field.render(value, entity)
+                      : field.type === 'textarea'
+                        ? renderRichText(value)
+                        : value}
                   </span>
                 </div>
               );

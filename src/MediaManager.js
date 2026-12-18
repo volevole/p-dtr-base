@@ -616,7 +616,7 @@ const renderMediaContent = () => {
         ...style 
       }} className={className}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-          {showTitle && <h3 style={{ margin: 0 }}>Медиафайлы {entityName}</h3>}
+          {showTitle && <h3 style={{ margin: 0 }}>Медиафайлы для {entityName}</h3>}
            
 			  <button
 				onClick={handleToggleDebugPanel}
@@ -665,7 +665,7 @@ const renderMediaContent = () => {
       
       {/* Заголовок с кнопкой отладки */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-        {showTitle && <h3 style={{ margin: 0 }}>Медиафайлы {entityName}</h3>}
+        {showTitle && <h3 style={{ margin: 0 }}>Медиафайлы для "{entityName}"</h3>}
         
         {/* Кнопка отладки - всегда видна (даже в readonly) */}
         <button

@@ -19,6 +19,8 @@ const videoSeminarsRouter = require('./routes/video-seminars');
 const { ensureVideoCached } = require('./services/videoService');
 const { buildCleanupReport, deleteFiles } = require('./services/storageCleanup');
 const subscriptionsRoutes = require('./routes/subscriptions');
+const { ENTITIES, SUPPORTED_ENTITIES, MEDIA_ENTITIES } = require('../src/config/entities');
+
 
 // 2. Инициализация
 const app = express();
@@ -31,21 +33,21 @@ let db = null;
 let queryQueue = [];
 let isProcessing = false;
 
-// Поддерживаемые типы сущностей (единый источник истины)
-  const SUPPORTED_ENTITIES = [
-    'muscle', 
-    'organ', 
-    'meridian', 
-    'dysfunction', 
-    'muscle_group', 
-    'receptor', 
-    'receptor_class', 
-    'tool', 
-    'entry', 
-    'usefulness',
-    'videocard', //карточка видеоСеминара
-    'user' //для фото юзера
-  ];
+// // Поддерживаемые типы сущностей (единый источник истины)
+//   const SUPPORTED_ENTITIES = [
+//     'muscle', 
+//     'organ', 
+//     'meridian', 
+//     'dysfunction', 
+//     'muscle_group', 
+//     'receptor', 
+//     'receptor_class', 
+//     'tool', 
+//     'entry', 
+//     'usefulness',
+//     'videocard', //карточка видеоСеминара
+//     'user' //для фото юзера
+//   ];
 
 
 
@@ -3619,26 +3621,12 @@ app.post('/api/storage/cleanup-delete', async (req, res) => {
 
 
 // GET /api/media/supported-entities — получить список поддерживаемых сущностей
-app.get('/api/media/supported-entities', async (req, res) => {
-  const labels = {
-    muscle: 'Мышцы',
-    organ: 'Органы',
-    meridian: 'Меридианы',
-    dysfunction: 'Дисфункции',
-    muscle_group: 'Группы мышц',
-    receptor: 'Рецепторы',
-    receptor_class: 'Классы рецепторов',
-    tool: 'Инструменты',
-    entry: 'Заходы',
-    usefulness: 'Полезности'
-  };
-  
-  const entities = SUPPORTED_ENTITIES.map(type => ({
-    type,
-    label: labels[type] || type
-  }));
-  
-  res.json({ success: true, data: entities });
+// GET /api/media/supported-entities — список сущностей, к которым можно привязывать медиа
+app.get('/api/media/supported-entities', (req, res) => {
+  const labels = Object.fromEntries(
+    MEDIA_ENTITIES.map(e => [e, ENTITIES[e].label])
+  );
+  res.json({ success: true, data: labels });
 });
 
 // ========== МЕДИАФАЙЛЫ ==========
@@ -3963,56 +3951,37 @@ app.get('/api/media/:entityType/:entityId', async (req, res) => {
   });
 
 // GET /api/media-connections/:id — получить связи медиафайла
-    app.get('/api/media-connections/:id', async (req, res) => {
-      const client = await connectDB();
-      const { id } = req.params;      
-      
-      try {
-        // Динамически строим CASE для всех сущностей из SUPPORTED_ENTITIES
-        const entityCases = SUPPORTED_ENTITIES.map(entity => {
-          // Явное сопоставление entity → имя таблицы (учитывает нестандартные множественные числа)
-          const tableMap = {
-            muscle: 'muscles',
-            organ: 'organs',
-            meridian: 'meridians',
-            dysfunction: 'dysfunctions',
-            muscle_group: 'muscle_groups',
-            receptor: 'receptors',
-            receptor_class: 'receptor_classes',
-            tool: 'tools',
-            entry: 'entries',          
-            usefulness: 'usefulness',
-            videocard: 'videoseminar_cards', // карточка видеоСеминара — имя таблицы не по шаблону `${entity}s`
-            user: 'users'          // ← была пропущена: без явной строки фолбэк дал бы ту же users, но лучше явно
-          };
-          
-          const tableName = tableMap[entity] || `${entity}s`;
-          const nameField = entity === 'muscle' ? 'name_ru'
-                : entity === 'videocard' ? 'title'
-                : 'name';
-          return `WHEN em.entity_type = '${entity}' THEN (SELECT ${nameField} FROM ${tableName} WHERE id = em.entity_id)`;
+app.get('/api/media-connections/:id', async (req, res) => {
+  const client = await connectDB();
+  const { id } = req.params;
+
+  try {
+          const entityCases = SUPPORTED_ENTITIES.map(entity => {
+          const { table, nameField } = ENTITIES[entity];
+          return `WHEN em.entity_type = '${entity}' THEN (SELECT ${nameField} FROM ${table} WHERE id = em.entity_id)`;
         }).join(' ');
 
-        const result = await client.query(`
-          SELECT 
-            em.entity_type,
-            em.entity_id,
-            em.relation_type,
-            CASE 
-              ${entityCases}
-              ELSE 'Unknown'
-            END as entity_name
-          FROM entity_media em
-          WHERE em.media_file_id = $1
-          ORDER BY em.entity_type, em.entity_id
-        `, [id]);
-        
-        res.json({ success: true, data: result.rows });
-      } catch (error) {
-        console.error(`[ERROR] GET /api/media-connections/:id: `, error.message);
-        res.status(500).json({ success: false, error: error.message });
-      }
-    });
+    const result = await client.query(`
+      SELECT 
+        em.entity_type,
+        em.entity_id,
+        em.relation_type,
+        CASE 
+          ${entityCases}
+          ELSE 'Unknown'
+        END as entity_name
+      FROM entity_media em
+      WHERE em.media_file_id = $1
+      ORDER BY em.entity_type, em.entity_id
+    `, [id]);
+
+    res.json({ success: true, data: result.rows });
+  } catch (error) {
+    console.error(`[ERROR] GET /api/media-connections/:id: `, error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 
 // DELETE /api/media/:id — удаление медиафайла (или только связи)
   app.delete('/api/media/:id', async (req, res) => {

@@ -1,5 +1,10 @@
 // src/config/versions.js
 export const APP_VERSIONS = [ 
+      {
+      version: '1.0.38',
+      date: '2026-12-18T21:57:00+03:00',
+      description: 'Рич-текст на фабричных страницах: органы (описание), инструменты, заходы, полезности переведены на EntityEditFactory. Фабрика: checkbox, hint, required, listPath, pageTitle*, success*. Единый реестр сущностей src/config/entities.js (общий для клиента и сервера), серверные роуты media-connections и supported-entities на реестре. EntityDetailFactory: false-значения больше не скрываются. CSS: .form-actions на flex+gap'
+    },
   {
     version: '1.0.37',
     date: '2026-12-15T23:41:00+03:00',

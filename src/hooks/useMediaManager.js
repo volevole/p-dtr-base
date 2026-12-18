@@ -598,6 +598,8 @@ export const useMediaManager = (entityType, entityId, options = {}) => {
       }
       
       addDebugMessage(`📊 Найдено ${result.count} доступных медиафайлов`);
+      //console.log(`Ниже образец 1 элемента доступных медиа`)
+      //console.log(result.files[0])
       
       return result.files || [];
       

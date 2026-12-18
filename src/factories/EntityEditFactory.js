@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom';
 import API_URL from '../config/api';
 import MediaManager from '../MediaManager';
 import { useEntityCRUD } from '../hooks/useEntityCRUD';
+import { FormattedTextarea } from '../components/RichText';
+import { successMessage, entityPath, entityListPath } from '../config/entities';
 
 export function createEntityEdit(config) {
   return function EntityEditComponent() {
@@ -14,7 +16,12 @@ export function createEntityEdit(config) {
       fields = [],
       hasMedia = true,
       renderFormFields = null,
-      renderExtraSections = null
+      renderExtraSections = null,
+      listPath = null,
+      pageTitleNew = null,
+      pageTitleEdit = null,
+      successCreate = null,
+      successUpdate = null
     } = config;
 
     const {
@@ -36,12 +43,16 @@ export function createEntityEdit(config) {
       }), {})
     });
 
+    const successMessage = isNew
+      ? (successCreate || `${entityName} успешно создан!`)
+      : (successUpdate || `${entityName} успешно обновлен!`);
+
     const handleSubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const result = await saveEntity(formData);
-        alert(`${entityName} успешно ${isNew ? 'создан' : 'обновлен'}!`);
-        navigate(`/${entityType}/${result.id}`);
+  e.preventDefault();
+  try {
+    const result = await saveEntity(formData);
+    alert(successMessage(entityType, isNew));
+    navigate(entityPath(entityType, result.id));
       } catch (error) {
         alert(`Ошибка при сохранении: ${error.message}`);
       }
@@ -57,11 +68,13 @@ export function createEntityEdit(config) {
       );
     }
 
-    const pageTitle = isNew 
-      ? `Создание нового ${entityName.toLowerCase()}` 
-      : `Редактирование ${entityName.toLowerCase()}: ${entity?.name}`;
+    const pageTitle = isNew
+      ? (pageTitleNew || `Создание нового ${entityName.toLowerCase()}`)
+      : (typeof pageTitleEdit === 'function'
+          ? pageTitleEdit(entity)
+          : (pageTitleEdit || `Редактирование ${entityName.toLowerCase()}: ${entity?.name}`));
 
-    const backLink = isNew ? `/${entityType}s` : `/${entityType}/${id}`;
+    const backLink = isNew ? (listPath || `/${entityType}s`) : `/${entityType}/${id}`;
 
     return (
       <div className="detail-container">
@@ -81,13 +94,23 @@ export function createEntityEdit(config) {
                   <div key={field.name} className="form-section">
                     <label>{field.label}:</label>
                     {field.type === 'textarea' ? (
-                      <textarea
+                      <FormattedTextarea
                         name={field.name}
                         value={formData[field.name] || ''}
                         onChange={handleChange}
                         rows={field.rows || 5}
                         placeholder={field.placeholder}
                       />
+                    ) : field.type === 'checkbox' ? (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <input
+                          type="checkbox"
+                          name={field.name}
+                          checked={!!formData[field.name]}
+                          onChange={(e) => handleChange({ target: { name: field.name, value: e.target.checked } })}
+                        />
+                        <span>{field.checkboxLabel}</span>
+                      </label>
                     ) : field.type === 'select' && field.options ? (
                       <select
                         name={field.name}
@@ -106,7 +129,12 @@ export function createEntityEdit(config) {
                         value={formData[field.name] || ''}
                         onChange={handleChange}
                         placeholder={field.placeholder}
+                        required={field.required}
+                        style={{ textAlign: 'left' }}
                       />
+                    )}
+                    {field.hint && (
+                      <small style={{ color: '#6c757d', display: 'block', marginTop: '5px' }}>{field.hint}</small>
                     )}
                   </div>
                 ))

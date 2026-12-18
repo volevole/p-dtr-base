@@ -5,15 +5,16 @@ import { Document, Page, pdfjs } from 'react-pdf';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 
+// Кеш blob-ссылок: media_id -> blobUrl. Живёт, пока открыта страница —
+// один и тот же файл не перекачивается при каждом открытии плеера.
+//const blobCache = new Map();
+import blobCache from './components/mediaBlobCache';  //это общий кэщ, используется и из ричТекст
+
 // 👈 Тот же воркер, что и в TestRefreshLinks.js
 //pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 // берём своё, а не внешнее
 pdfjs.GlobalWorkerOptions.workerSrc = `${process.env.PUBLIC_URL}/pdf.worker.min.js`;
 
-
-// Кеш blob-ссылок: media_id -> blobUrl. Живёт, пока открыта страница —
-// один и тот же файл не перекачивается при каждом открытии плеера.
-const blobCache = new Map();
 
 function MediaViewer({ media, onClose }) {
   const [imageError, setImageError] = useState(false);
@@ -108,8 +109,8 @@ function MediaViewer({ media, onClose }) {
 
 
       // 0. Кеш blob'ов — только для лёгких файлов (картинки, PDF)
-      if (blobCache.has(media.id)) {
-        setBlobUrl(blobCache.get(media.id));
+      if (blobCache.has(media.public_url)) {
+        setBlobUrl(blobCache.get(media.public_url));
         return;
       }
 
@@ -138,7 +139,7 @@ function MediaViewer({ media, onClose }) {
           const fileResponse = await fetch(data.href);
           const blob = await fileResponse.blob();
           const url = URL.createObjectURL(blob);
-          blobCache.set(media.id, url);
+          blobCache.set(media.public_url, url);
           setBlobUrl(url);
         } catch (err) {
           console.error('MediaViewer - Error loading file:', err);
@@ -159,7 +160,7 @@ function MediaViewer({ media, onClose }) {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const blob = await response.blob();
           const url = URL.createObjectURL(blob);
-          blobCache.set(media.id, url);
+          blobCache.set(media.public_url, url);
           setBlobUrl(url);
         } catch (err) {
           console.error('MediaViewer - Error loading file in curl mode:', err);
