@@ -4,7 +4,7 @@ import { useAuth } from './context/AuthContext';
 import { FaUserShield, FaBriefcaseMedical, FaCamera, FaEdit, FaTrash, FaPlus, FaEye, FaEyeSlash, FaSave, FaBell } from 'react-icons/fa';
 
 import { formatPhone } from './utils/formatPhone';
-import API_URL from './config/api';
+import API_URL, {isMobile} from './config/api';
 import { LEAD_MINUTES_OPTIONS, getLeadLabel, MODAL_LABELS, MODAL_LABELS_VISITOR } from './utils/appLogic';
 
 export default function SettingsProfilePage() {  
@@ -105,7 +105,7 @@ export default function SettingsProfilePage() {
     fetchProfileData();
   }, [activeTab]); // 👈 Следим за сменой вкладки
 
-  const isMobile = window.innerWidth <= 768;  
+  //const isMobile = window.innerWidth <= 768;  
   const isVisitorMode = user?.isVisitorMode || false;
   const labels = isVisitorMode ? MODAL_LABELS_VISITOR : MODAL_LABELS;
 
@@ -893,50 +893,54 @@ const getOS = (ua) => {
                                     }}>
             <h3 style={{ marginTop: 0 }}>{editingServiceId ? 'Редактирование услуги' : 'Мои услуги'}</h3>
             
-            <form onSubmit={handleServiceSubmit} style={{ 
-              display: 'flex', 
-              gap: '15px', 
-              marginBottom: '20px', 
-              flexWrap: 'wrap',
-              alignItems: 'flex-end'
-            }}>
-              
-              <div style={{ flex: 1, minWidth: '200px' }}>
-                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Название услуги</label>
-                <input type="text" placeholder="Лимфодренажный массаж" value={newService.name} onChange={e => setNewService({...newService, name: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }} />
+            <form onSubmit={handleServiceSubmit} style={{ marginBottom: '20px' }}>
+
+              {/* Строка 1: название + специализация */}
+              <div style={{ display: 'flex', gap: '10px', marginBottom: '10px', flexWrap: 'wrap' }}>
+                <div style={{ flex: 2, minWidth: '220px' }}>
+                  <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Название услуги</label>
+                  <input type="text" placeholder={labels.whatToDo} value={newService.name} onChange={e => setNewService({...newService, name: e.target.value})} 
+                    style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', backgroundColor: '#e8f5e9' }} />
+                </div>
+
+                <div style={{ flex: 1, minWidth: '200px' }}>
+                  <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Специализация</label>
+                  <select value={newService.specialization_code} onChange={e => setNewService({...newService, specialization_code: e.target.value})} 
+                      style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', backgroundColor: '#e8f5e9', boxSizing: 'border-box' }}>
+                    <option value="">Выберите...</option>
+                    {allSpecs.filter(s => selectedSpecs.includes(s.code)).map(s => (
+                      <option key={s.code} value={s.code}>{s.name}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div style={{ flex: 1, minWidth: '200px' }}>
-                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Специализация</label>
-                <select value={newService.specialization_code} onChange={e => setNewService({...newService, specialization_code: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', backgroundColor: 'white' }}>
-                  <option value="">Выберите...</option>
-                  {allSpecs.filter(s => selectedSpecs.includes(s.code)).map(s => (
-                    <option key={s.code} value={s.code}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
+              {/* Строка 2: длительность + цена + кнопки — по образцу нижнего ряда формы «Места события» */}
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <div style={{ width: '120px' }}>
+                  <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Длительность (мин)</label>
+                  <input type="number" placeholder="60" value={newService.default_duration_minutes} onChange={e => setNewService({...newService, default_duration_minutes: e.target.value})}
+                        style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', backgroundColor: '#e8f5e9' }} />
+                </div>
 
-              <div style={{ width: '120px' }}>
-                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Длительность (мин)</label>
-                <input type="number" placeholder="60" value={newService.default_duration_minutes} onChange={e => setNewService({...newService, default_duration_minutes: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }} />
-              </div>
+                <div style={{ width: '90px' }}>
+                  <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Цена (руб)</label>
+                  <input type="number" placeholder="0" value={newService.default_price} onChange={e => setNewService({...newService, default_price: e.target.value})} 
+                        style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', backgroundColor: '#e8f5e9' }} />
+                </div>
 
-              <div style={{ width: '120px' }}>
-                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Цена (руб)</label>
-                <input type="number" placeholder="0" value={newService.default_price} onChange={e => setNewService({...newService, default_price: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }} />
-              </div>
-
-              {/* 👈 БЛОК С КНОПКАМИ МЕНЯЕТСЯ В ЗАВИСИМОСТИ ОТ РЕЖИМА */}
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <button type="submit" style={{ padding: '9px 16px', backgroundColor: editingServiceId ? '#28a745' : '#007bff', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', height: '38px' }}>
-                  {editingServiceId ? <><FaSave /> Сохранить</> : <><FaPlus /> Добавить</>}
-                </button>
-                
-                {editingServiceId && (
-                  <button type="button" onClick={handleCancelEdit} style={{ padding: '9px 16px', backgroundColor: 'transparent', color: '#dc3545', border: '1px solid #dc3545', borderRadius: '4px', cursor: 'pointer', height: '38px' }}>
-                    Отмена
+                {/* 👈 БЛОК С КНОПКАМИ МЕНЯЕТСЯ В ЗАВИСИМОСТИ ОТ РЕЖИМА */}
+                <div style={{ display: 'flex', gap: '10px' }}>
+                  <button type="submit" style={{ padding: '9px 16px', backgroundColor: editingServiceId ? '#28a745' : '#007bff', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', height: '38px' }}>
+                    {editingServiceId ? <><FaSave /> Сохранить</> : <><FaPlus /> Добавить</>}
                   </button>
-                )}
+
+                  {editingServiceId && (
+                    <button type="button" onClick={handleCancelEdit} style={{ padding: '9px 16px', backgroundColor: 'transparent', color: '#dc3545', border: '1px solid #dc3545', borderRadius: '4px', cursor: 'pointer', height: '38px' }}>
+                      Отмена
+                    </button>
+                  )}
+                </div>
               </div>
             </form>
 
@@ -988,28 +992,31 @@ const getOS = (ua) => {
               
               <div style={{ flex: 1, minWidth: '180px' }}>
                 <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Название места</label>
-                <input type="text" placeholder="Кабинет 1" value={newLocation.name} onChange={e => setNewLocation({...newLocation, name: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }} />
+                <input type="text" placeholder={labels.eventLocation} value={newLocation.name} onChange={e => setNewLocation({...newLocation, name: e.target.value})} 
+                    style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', backgroundColor: '#e8f5e9' }} />  {/* "Кабинет 1" */}
               </div>
 
               <div style={{ flex: 2, minWidth: '200px' }}>
-                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Адрес (для инструкции)</label>
-                <input type="text" placeholder="ул. Ленина, д. 10..." value={newLocation.address} onChange={e => setNewLocation({...newLocation, address: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }} />
+                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Адрес (для навигатора и инструкции)</label>
+                <input type="text" placeholder="пр. Мира, д. 11, корп. 2" value={newLocation.address} onChange={e => setNewLocation({...newLocation, address: e.target.value})} 
+                      style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', backgroundColor: '#e8f5e9' }} />
               </div>
 
                             {/* 👈 Описание (на ПК всегда на новой строке) */}
               <div style={{ flex: isMobile ? 1 : '1 1 100%', minWidth: '200px' }}>
-                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Описание (необязательно)</label>
+                <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Описание (необязательно, но очень полезно для подробных инструкций)</label>
                 <textarea 
-                  placeholder="Например: вход со двора" 
+                  placeholder="Например: вход со двора, по указателю 'Корпус 1', синяя дверь, код 1234#, этаж 3" 
                   value={newLocation.description || ''} 
                   onChange={e => setNewLocation({...newLocation, description: e.target.value})} 
                   style={{ 
-                    width: '100%', 
+                    width: '98%', 
                     padding: '8px', 
                     border: '1px solid #ddd', 
                     borderRadius: '4px', 
                     minHeight: '60px', // 👈 Сделаем чуть выше, чтобы было видно, что это textarea
-                    resize: 'vertical' 
+                    resize: 'vertical', 
+                    backgroundColor: '#e8f5e9' 
                   }} 
                 />
               </div>
@@ -1018,11 +1025,13 @@ const getOS = (ua) => {
               <div style={{ display: 'flex', gap: '10px', width: '100%', maxWidth: '280px', marginBottom: '15px' }}>
                 <div style={{ flex: 1 }}>
                   <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Время "до" (мин)</label>
-                  <input type="number" placeholder="0" value={newLocation.buffer_before_minutes} onChange={e => setNewLocation({...newLocation, buffer_before_minutes: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box' }} />
+                  <input type="number" placeholder="0" value={newLocation.buffer_before_minutes} onChange={e => setNewLocation({...newLocation, buffer_before_minutes: e.target.value})} 
+                      style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', backgroundColor: '#e8f5e9' }} />
                 </div>
                 <div style={{ flex: 1 }}>
                   <label style={{ display: 'block', fontSize: '13px', color: '#495057', marginBottom: '5px' }}>Время "после" (мин)</label>
-                  <input type="number" placeholder="0" value={newLocation.buffer_after_minutes} onChange={e => setNewLocation({...newLocation, buffer_after_minutes: e.target.value})} style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box' }} />
+                  <input type="number" placeholder="0" value={newLocation.buffer_after_minutes} onChange={e => setNewLocation({...newLocation, buffer_after_minutes: e.target.value})} 
+                        style={{ width: '100%', padding: '8px', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box', backgroundColor: '#e8f5e9' }} />
                 </div>
               </div>
 

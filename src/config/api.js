@@ -79,6 +79,10 @@ console.log(`[API Config] API_URL: ${API_URL}`);
 console.log(`[API Config] YANDEX_DISK_MODE: ${config.YANDEX_DISK_MODE}`);
 console.log(`[API Config] YANDEX_PREVIEW_SIZE: ${config.YANDEX_PREVIEW_SIZE}`);
 
+// 👈 Общий флаг мобильного экрана: фиксируется при загрузке страницы
+// (для реактивного варианта — хук useIsMobile из src/hooks/useIsMobile.js)
+export const isMobile = window.innerWidth <= 768;
+
 // Экспортируем и строку (для обратной совместимости), и объект (для новых настроек)
 export default API_URL;
 export { config };

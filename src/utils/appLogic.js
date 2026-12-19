@@ -1,5 +1,6 @@
 // src/utils/appLogic.js
 import SUBSCRIPTION_PLANS from '../config/subscriptionPlans.json';
+import { ENTITIES } from '../config/entities';
 
 // 👈 Константы для напоминаний (лидов)
 export const LEAD_MINUTES_OPTIONS = [1440, 360, 60, 30, 15, 5];
@@ -104,6 +105,8 @@ export const MODAL_LABELS = {
   toevents: 'приёмам',
   aboutevents: 'приёмах',
   ofevents: 'приёме',
+  whatToDo: 'Лимфодренажный массаж',
+  eventLocation: 'Кабинет на пр. Мира',
 };
 
 export const MODAL_LABELS_VISITOR = {
@@ -131,18 +134,19 @@ export const MODAL_LABELS_VISITOR = {
   toevents: 'событиям',
   aboutevents: 'событиях',
   ofevents: 'событии',
+  whatToDo: 'Иду на концерт',
+  eventLocation: 'Высшая школа экономики',
 };
 
 // 👈 Роут фронтенда для сущности по её типу и id.
 // Исключения — там, где путь не совпадает с entity_type.
 // user не имеет карточки — открываем общий список пользователей.
 export const getEntityRoute = (type, id) => {
-  const routeMap = {
-    muscle_group: 'group',
-    videocard: 'admin/videoseminarcard',
-  };
+  // user не имеет карточки — открываем общий список пользователей
   if (type === 'user') return '/larchik/admin/users';
-  return `/larchik/${routeMap[type] || type}/${id}`;
+  const e = ENTITIES[type];
+  if (!e || !e.route) return null;
+  return `/larchik/${e.route}/${id}`;
 };
 
 // ────────── Планы подписок ──────────

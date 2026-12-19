@@ -1,7 +1,7 @@
 // src/AdminSeminarsPage.js
 import React, { useState, useEffect } from 'react';
 import { FaPlus, FaTrash, FaEdit, FaChevronDown, FaChevronRight, FaVideo, FaImage, FaEllipsisV } from 'react-icons/fa';
-import API_URL from './config/api';
+import API_URL, {isMobile} from './config/api';
 import ButtonWithTooltip from './components/ButtonWithTooltip';
 import { useNavigate, useLocation } from 'react-router-dom';
 
@@ -67,7 +67,7 @@ export default function AdminSeminarsPage() {
     }, []);
 
 
-  const isMobile = window.innerWidth <= 768;
+  //const isMobile = window.innerWidth <= 768;
 
   useEffect(() => {
     fetchSeminars();

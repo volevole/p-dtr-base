@@ -729,3 +729,10 @@
   .sidebar a, .sidebar div { color: #e0e0e0; }
   .sidebar a:hover { background-color: #404040; }
 }
+
+.help-section { margin-bottom: 32px; }
+.help-subtitle { color: #888; margin: 4px 0 16px; }
+.help-block { margin-bottom: 16px; text-align: left; }
+.help-block h3 { margin-bottom: 4px; font-size: 1.05em; }
+.help-placeholder { color: #aaa; font-style: italic; }
+.help-image { max-width: 100%; border-radius: 8px; margin: 8px auto; display: block; }

@@ -1,10 +1,15 @@
 // src/config/versions.js
-export const APP_VERSIONS = [ 
-      {
+export const APP_VERSIONS = [
+  {
+      version: '1.0.39',
+      date: '2026-12-20T01:00:00+03:00',
+      description: 'Помощь: новый раздел «Для работы (Вы специалист)» — тезисы под интерфейс специалиста. Общие блоки помощи вынесены в константы, вариативные — фабрики с параметром life/work (термины и картинки по разделу). Мобильные картинки помощи: пары {desktop, mobile}, хук useIsMobile, фолбэк на десктопную картинку при отсутствии мобильной. Переносы строк через white-space: pre-line'
+  },
+  {
       version: '1.0.38',
       date: '2026-12-18T21:57:00+03:00',
       description: 'Рич-текст на фабричных страницах: органы (описание), инструменты, заходы, полезности переведены на EntityEditFactory. Фабрика: checkbox, hint, required, listPath, pageTitle*, success*. Единый реестр сущностей src/config/entities.js (общий для клиента и сервера), серверные роуты media-connections и supported-entities на реестре. EntityDetailFactory: false-значения больше не скрываются. CSS: .form-actions на flex+gap'
-    },
+  },
   {
     version: '1.0.37',
     date: '2026-12-15T23:41:00+03:00',

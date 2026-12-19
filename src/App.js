@@ -4,6 +4,8 @@ import { Routes, Route, Navigate, useLocation, Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar'; 
 import { useAuth } from './context/AuthContext';
 import RoleRoute from './components/RoleRoute';
+import HelpHow from './components/HelpHowTo';
+
 
 // Импорты страниц
 import AllMediaPage from './utils/AllMediaPage';
@@ -264,6 +266,11 @@ function App() {
           <Route path="/media-viewer/:id" element={<MediaViewerPage />} />
           <Route path="/environment-info" element={<EnvironmentInfoPage />} />
           <Route path="/settings/profile" element={<SettingsProfilePage />} />
+
+          {/* 👈 Помощь — внутри защищённой зоны, со сайдбаром */}
+          <Route path="/help/how-to-start/life" element={<HelpHow section="how-to-start/life" />} />
+          <Route path="/help/how-to-start/work" element={<HelpHow section="how-to-start/work" />} />
+
 
           <Route path="/admin/seminars" element={
             <RoleRoute allowedRoles={['admin', 'admin_content']}>

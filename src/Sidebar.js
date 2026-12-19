@@ -3,11 +3,12 @@ import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import API_URL from './config/api';
-import { 
+import {
   FaBars, FaHeart, FaProjectDiagram, FaChartBar, FaClipboardList,
   FaTools, FaChevronDown, FaChevronRight, FaUsers, FaCog,
   FaUserFriends, FaCalendarAlt, FaServer,
-  FaImages, FaDatabase, FaSignInAlt, FaLightbulb, FaChalkboardTeacher
+  FaImages, FaDatabase, FaSignInAlt, FaLightbulb, FaChalkboardTeacher,
+  FaQuestionCircle
 } from 'react-icons/fa';
 import { MENU_LABELS, MENU_LABELS_VISITOR } from './utils/appLogic';
 
@@ -20,6 +21,8 @@ function Sidebar({ isOpen, onToggle }) {
   const [musclesOpen, setMusclesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [knowledgeBaseOpen, setKnowledgeBaseOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [howToOpen, setHowToOpen] = useState(false);
   
   const isAdmin = user?.roles?.includes('admin');
   const isAdminContent = user?.roles?.includes('admin_content');
@@ -42,6 +45,7 @@ function Sidebar({ isOpen, onToggle }) {
   useEffect(() => {
     if (location.pathname.startsWith('/receptor')) setReceptorsOpen(true);
     if (location.pathname === '/' || location.pathname.startsWith('/muscle') || location.pathname.startsWith('/group')) setMusclesOpen(true);
+    if (location.pathname.startsWith('/help')) setHelpOpen(true);
     if (isSettingsSectionActive) {
       setSettingsOpen(true);
     }
@@ -57,6 +61,11 @@ function Sidebar({ isOpen, onToggle }) {
       location.pathname.startsWith('/entry')
     ) {
       setKnowledgeBaseOpen(true);
+    }
+    // 👈 Автооткрытие Помощи и подраздела «Как начать»
+    if (location.pathname.startsWith('/help')) {
+      setHelpOpen(true);
+      setHowToOpen(true);
     }
   }, [location.pathname]);
   
@@ -371,6 +380,60 @@ function Sidebar({ isOpen, onToggle }) {
                   </Link>
                 </li>
               </ul>
+            </div>
+          )}
+
+          {/* 👈 Помощь — внутри секции «Система», ниже «Настройки и сервис» */}
+          <div
+            className="sidebar-menu-header"
+            style={getHeaderStyle(isPathActive(['/help']))}
+            onClick={() => setHelpOpen(!helpOpen)}
+          >
+            <div style={{ display: 'flex', alignItems: 'center' }}>
+              <FaQuestionCircle style={getIconStyle(isPathActive(['/help']))} />
+              <span style={getHeaderTextStyle(isPathActive(['/help']))}>
+                Помощь
+              </span>
+            </div>
+            <div className="sidebar-chevron" style={{ color: '#6c757d' }}>
+              {helpOpen ? <FaChevronDown size={12} /> : <FaChevronRight size={12} />}
+            </div>
+          </div>
+
+          {helpOpen && (
+            <div style={{ marginTop: '5px', marginLeft: '15px', borderLeft: '2px solid #dee2e6', paddingLeft: '10px' }}>
+              {/* Подуровень «Как начать» */}
+              <div
+                className="sidebar-menu-header"
+                style={getHeaderStyle(isPathActive(['/help/how-to-start']))}
+                onClick={() => setHowToOpen(!howToOpen)}
+              >
+                <div style={{ display: 'flex', alignItems: 'center' }}>
+                  <span style={getHeaderTextStyle(isPathActive(['/help/how-to-start']))}>Как начать</span>
+                </div>
+                <div className="sidebar-chevron" style={{ color: '#6c757d' }}>
+                  {howToOpen ? <FaChevronDown size={12} /> : <FaChevronRight size={12} />}
+                </div>
+              </div>
+
+              {howToOpen && (
+                <div style={{ marginTop: '5px', marginLeft: '15px', borderLeft: '2px solid #dee2e6', paddingLeft: '10px' }}>
+                  <ul style={{ listStyle: 'none', padding: 0 }}>
+                    <li style={{ marginBottom: '5px' }}>
+                      <Link to="/help/how-to-start/life" className="sidebar-submenu-link" style={getSubMenuItemStyle('/help/how-to-start/life')}>
+                        <div style={getSubMenuIndicatorStyle('/help/how-to-start/life')} />
+                        Для жизни (Расписание и события)
+                      </Link>
+                    </li>
+                    <li style={{ marginBottom: '5px' }}>
+                      <Link to="/help/how-to-start/work" className="sidebar-submenu-link" style={getSubMenuItemStyle('/help/how-to-start/work')}>
+                        <div style={getSubMenuIndicatorStyle('/help/how-to-start/work')} />
+                        Для работы (Вы специалист)
+                      </Link>
+                    </li>
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </div>
