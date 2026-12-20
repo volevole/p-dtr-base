@@ -88,7 +88,9 @@ const fragColor = (idx) => FRAGMENT_COLORS[idx % FRAGMENT_COLORS.length];
 // бар покрытия + легенда (две колонки, выравнивание по сетке).
 // currentIds — Set id фрагментов текущей карточки: на баре белая окантовка,
 // в легенде цветная рамка скрина и цветная подложка строки. onWatch(f) — открыть просмотр
-function FragmentTimeline({ frags, currentIds, duration, thumbUrl, onWatch }) {
+// FragmentTimeline — ... onQuickFill(f) — даблклик по «Эта карточка»:
+// автозаполнение пустых таймкодов фрагмента текущей карточки
+function FragmentTimeline({ frags, currentIds, duration, thumbUrl, onWatch, onQuickFill }) {
   const isCur = (f) => currentIds instanceof Set && currentIds.has(f.id);
   // масштаб: длительность видео, а пока она неизвестна — конец последнего фрагмента
   const scale = duration || (frags.length ? Math.max(...frags.map(f => f.end_time || 0)) : 0) || 1;
@@ -106,7 +108,11 @@ function FragmentTimeline({ frags, currentIds, duration, thumbUrl, onWatch }) {
           return (
             <div
               key={f.id}
-              onClick={() => onWatch(f)}
+              onClick={() => { if (f.start_time != null || f.end_time != null) onWatch(f); }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (isCur(f) && onQuickFill) onQuickFill(f);
+              }}
               title={`№${idx + 1}: ${fmt(start)} – ${fmt(end)} (${isCur(f) ? 'эта карточка' : f.card_title || '?'})`}
               style={{
                 position: 'absolute',
@@ -153,8 +159,14 @@ function FragmentTimeline({ frags, currentIds, duration, thumbUrl, onWatch }) {
           return (
             <div
               key={f.id}
-              onClick={() => onWatch(f)}
-              title="Клик — просмотреть фрагмент"
+              onClick={() => { if (f.start_time != null || f.end_time != null) onWatch(f); }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (cur && onQuickFill) onQuickFill(f);
+              }}
+              title={cur
+                ? 'Клик — просмотреть фрагмент. Двойной клик — заполнить от конца предыдущего фрагмента'
+                : 'Клик — просмотреть фрагмент'}
               style={{
                 display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer',
                 padding: '3px 6px', borderRadius: '6px',
@@ -324,6 +336,34 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
     }
   };
 
+  // quickFill — даблклик по «Эта карточка» в таймлайне: заполняет пустые таймкоды
+  // фрагмента от конца предыдущего. Начало = конец предыдущего фрагмента + 1 сек
+  // (чтобы не налегать на него); если предыдущего с заполненным концом нет — Начало = 00:00.
+  // Конец = Начало + 7 сек, Скрин = Начало + 5 сек. Работает только по пустому «Началу» —
+  // заполненные поля даблклик не затирает
+  const quickFill = (f) => {
+    const d = drafts[f.id] || {};
+    if (d.start) return; // уже заполнено — не вмешиваемся
+
+    // предыдущий фрагмент ищем среди ВСЕХ фрагментов этого видео (по всем карточкам):
+    // сортируем по началу (пустые — в конец), идём от текущего назад и берём первый
+    // с непустым end_time
+    const sorted = (allFragments[f.media_file_id] || [])
+      .slice()
+      .sort((a, b) => ((a.start_time ?? Infinity) - (b.start_time ?? Infinity)) || (a.id - b.id));
+    const idx = sorted.findIndex(x => x.id === f.id);
+    let prevEnd = null;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (sorted[i].end_time != null) { prevEnd = sorted[i].end_time; break; }
+    }
+
+    const start = prevEnd != null ? prevEnd + 1 : 0;
+    setDrafts(p => ({
+      ...p,
+      [f.id]: { start: fmt(start), end: fmt(start + 7), thumb: fmt(start + 5) }
+    }));
+  };
+
     // handleStartChange — ввод «Начало». Две обязанности:
   // 1) если Конец и Скрин ещё пустые — подставляет Конец = Начало + 5 сек, Скрин = Начало + 2 сек;
   // 2) кламп: если Конец задан и оказался не больше нового Начала (Начало подвинули вправо,
@@ -445,6 +485,7 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0 }) {
                   media: v,
                   fragment: { start_time: f.start_time ?? 0, end_time: f.end_time }
                 })}
+                onQuickFill={quickFill}
               />
             )}
           </div>
