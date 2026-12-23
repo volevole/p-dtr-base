@@ -553,9 +553,16 @@ router.post('/sections/:sectionId/cards', requireAuth, async (req, res) => {
 
   const client = await connectDB();
   try {
+    // порядок новой карточки: если клиент не передал order_index — «МаксР + 2»
+    // по карточкам этого раздела (+2 — зазор под возможные перетаскивания);
+    // в пустом разделе MAX = NULL → COALESCE даёт 0
     const result = await client.query(
-      'INSERT INTO videoseminar_cards (section_id, title, description, order_index) VALUES ($1, $2, $3, $4) RETURNING *',
-      [req.params.sectionId, title, description || '', order_index || 0]
+      `INSERT INTO videoseminar_cards (section_id, title, description, order_index)
+       VALUES ($1, $2, $3,
+               COALESCE($4, (SELECT COALESCE(MAX(order_index), -2) + 2
+                             FROM videoseminar_cards WHERE section_id = $1)))
+       RETURNING *`,
+      [req.params.sectionId, title, description || '', order_index ?? null]
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {

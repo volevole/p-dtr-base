@@ -712,7 +712,7 @@ export default function AdminSeminarsPage() {
                             ) : cardsData[section.id].length === 0 ? (
                               <div style={{ color: '#666', fontSize: '13px' }}>Карточек пока нет.</div>
                             ) : (
-                                                                cardsData[section.id].map(card => (
+                                cardsData[section.id].map(card => (
                                 <div key={card.id} style={{ padding: '8px', borderBottom: '1px dashed #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center', transition: 'background-color 0.5s', backgroundColor: highlight?.cardId === card.id ? '#fff3cd' : 'transparent', borderRadius: '4px' }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
                                     {/* Порядок карточки: число + сохранение по кнопке */}

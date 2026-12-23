@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import MediaManager from './MediaManager';
+import { FormattedTextarea } from './components/RichText';
 import VideoFragmentsPanel from './VideoFragmentsPanel';
 import API_URL from './config/api';
 
@@ -132,17 +133,12 @@ function CardEditPage() {
             <label style={{ display: 'block', marginBottom: '5px' }}>
               Описание карточки:
             </label>
-            <textarea
+            <FormattedTextarea
               name="description"
               value={formData.description}
               onChange={handleInputChange}
-              style={{
-                width: '100%',
-                padding: '8px',
-                fontSize: '16px',
-                minHeight: '120px',
-                resize: 'vertical'
-              }}
+              rows={6}
+              style={{ width: '100%', padding: '8px', fontSize: '16px' }}
               placeholder="Текст карточки, видимый пользователю"
             />
           </div>
@@ -204,7 +200,25 @@ function CardEditPage() {
             />
           </div>
 
-          <VideoFragmentsPanel cardId={id} refreshKey={mediaVersion} />
+
+          <VideoFragmentsPanel
+            cardId={id}
+            refreshKey={mediaVersion}
+            cardDescription={formData.description}
+            onDescriptionChange={(text) => setFormData(p => ({ ...p, description: text }))}
+            cardTitle={card?.title}
+            // контекст «где лежит карточка» — из state перехода от списка семинаров;
+            // id приходят строками
+            cardContext={{
+              seminarId: location.state?.seminarId,
+              sectionId: location.state?.sectionId
+            }}
+            // переход к другой карточке — той же навигацией, что handleEditCard:
+            // роут + state, чтобы «Назад» и подсветки работали как обычно
+            openCard={(targetCardId, sectionId, seminarId) =>
+              navigate(`/admin/videoseminarcard/${targetCardId}`, { state: { seminarId, sectionId } })}
+            onTitleChange={(t) => setFormData(p => ({ ...p, title: t }))}  
+          />        
             <div style={{ textAlign: 'right'}}>
               <Link to="/admin/seminars" state={backState}>НАЗАД</Link>
             </div>

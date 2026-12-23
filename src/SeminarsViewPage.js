@@ -6,6 +6,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import API_URL from './config/api';
 import MediaViewer from './MediaViewer';
 import { SUBSCRIPTION_PLANS } from './utils/appLogic';
+import { renderRichText } from './components/RichText';
 
 // секунды → «мм:сс»
 const fmtTime = (s) => {
@@ -62,7 +63,12 @@ const MediaPlaceholder = ({ height, fontSize }) => (
 // FragmentPlayer — плеер фрагмента: старт с «Начала», стоп на «Конце»,
 // переключатель «Фрагмент / Целиком» — без перезагрузки видео.
 // Показывает описание медиа и мета-инфу (размер, дата) — вместо имени файла
-export function FragmentPlayer({ media, fragment, onClose }) {
+// onTimeUpdate — опциональный колбэк: (currentTime) на каждом timeupdate.
+// Не передан — молчит, поведение плеера не меняется (нужен панели захвата таймкодов).
+// seekTo = { time, n } — опциональная команда «перемотать на время» (n — счётчик,
+// чтобы повторный seek на то же время тоже срабатывал); не передан — молчит
+// onDuration — опциональный колбэк: длительность видео (сек) после загрузки метаданных
+export function FragmentPlayer({ media, fragment, onClose, onTimeUpdate, seekTo, onDuration }) {
   const [full, setFull] = useState(false);
   const videoRef = useRef(null);
 
@@ -75,10 +81,25 @@ export function FragmentPlayer({ media, fragment, onClose }) {
     else v.addEventListener('loadedmetadata', seek, { once: true });
   }, [full, fragment]);
 
-  // стоп на «Конце» фрагмента
+  // seekTo: { time, n, pause } — команда «перемотать на время» от панели захвата.
+  // n — счётчик вызовов, чтобы повторный seek на то же время тоже срабатывал;
+  // pause — поставить на паузу после перемотки (для «→ Скрин»: сверить кадр).
+  // В режиме фрагмента перемотка на время >= Конец приведёт к авто-паузе
+  // (штатный стоп фрагмента) — для просмотра за границами есть «Смотреть всё видео»
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !seekTo || seekTo.time == null) return;
+    v.currentTime = seekTo.time;
+    if (seekTo.pause) v.pause();
+  }, [seekTo]);
+
+  // стоп на «Конце» фрагмента; опциональный колбэк получает время всегда —
+  // и в режиме «целиком», и без фрагмента (панель захвата живёт на этих событиях)
   const handleTimeUpdate = () => {
     const v = videoRef.current;
-    if (!v || full || !fragment) return;
+    if (!v) return;
+    if (onTimeUpdate) onTimeUpdate(v.currentTime);
+    if (full || !fragment) return;
     if (fragment.end_time != null && v.currentTime >= fragment.end_time) v.pause();
   };
 
@@ -99,6 +120,7 @@ export function FragmentPlayer({ media, fragment, onClose }) {
           src={`${API_URL}/api/video/stream/${media.id}`}
           controls
           autoPlay
+          onLoadedMetadata={(e) => { if (onDuration) onDuration(e.target.duration); }}
           onTimeUpdate={handleTimeUpdate}
           style={{ width: '100%', maxHeight: '70vh', borderRadius: '8px', backgroundColor: '#000' }}
         />
@@ -203,10 +225,10 @@ function FeedCard({ card, expanded, onToggleExpand, onOpenMedia, forceExpand, on
       {(expanded || forceExpand) && (
         <div style={{
           marginTop: '10px', padding: '10px', backgroundColor: '#f8f9fa',
-          borderRadius: '6px', fontSize: '14px', lineHeight: 1.5, whiteSpace: 'pre-wrap',
+          borderRadius: '6px', fontSize: '14px', lineHeight: 1.5,
           textAlign: 'left'
         }}>
-          {card.description}
+          {renderRichText(card.description)}
         </div>
       )}
     </>
