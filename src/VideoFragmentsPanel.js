@@ -978,6 +978,21 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0, cardDescri
     return start;
   }; 
 
+  // nudgeTime — сдвиг поля таймкода черновика на ±delta секунд (спиннеры у кнопок
+  // «→ Начало/Конец/Скрин»). Работает по drafts, как и все правки пульта: кнопка
+  // «Сохранить фрагмент» запишет результат в БД. Пустое поле считаем нулём,
+  // в минус не уходим
+  const nudgeTime = (field, delta) => {
+    const fid = viewingMedia?.fragmentId;
+    if (fid == null) return;
+    setDrafts(p => {
+      const cur = p[fid];
+      if (!cur) return p;
+      const v = (parse(cur[field] ?? '') ?? 0) + delta;
+      return { ...p, [fid]: { ...cur, [field]: fmt(Math.max(0, v)) } };
+    });
+  };
+
   // switchCard — клик по карточке в дереве: она становится текущей для панели,
   // страница не покидается. Несохранённое описание предыдущей карточки — в БД.
   // Позиционирование: если у новой карточки есть фрагменты в видео, которое сейчас
@@ -1093,8 +1108,10 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0, cardDescri
     const { w, h } = panelSize;
     const onMove = (ev) => {
       setPanelSize({
-        w: Math.max(280, Math.min(window.innerWidth - 60, w - (ev.clientX - startX))),
-        h: Math.max(150, Math.min(window.innerHeight - 100, h - (ev.clientY - startY)))
+        // потолки согласованы с отступами панели (right: 20px, bottom: 8px):
+        // высота — окно минус 8 снизу и 8 сверху, ширина — окно минус 20 справа и 8 слева
+        w: Math.max(280, Math.min(window.innerWidth - 28, w - (ev.clientX - startX))),
+        h: Math.max(150, Math.min(window.innerHeight - 34, h - (ev.clientY - startY)))
       });
     };
     const onUp = () => {
@@ -1201,7 +1218,7 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0, cardDescri
           сохранение в БД — по-прежнему кнопкой «Сохранить» в строке фрагмента */}
       {viewingMedia && viewingMedia.fragmentId != null && showCaptureBar && (
         <div style={{
-                    position: 'fixed', right: '20px', bottom: '80px', zIndex: 10000,
+          position: 'fixed', right: '20px', bottom: '8px', zIndex: 10000,
           background: '#fff', border: '2px solid #007bff', borderRadius: '8px',
           padding: '10px 12px', boxShadow: '0 4px 16px rgba(0,0,0,0.25)',
           display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px',
@@ -1458,11 +1475,35 @@ export default function VideoFragmentsPanel({ cardId, refreshKey = 0, cardDescri
           {!videoPick && (
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
             <button onClick={() => captureTo('start')} style={capBtnStyle} title="Записать текущее время плеера в поле «Начало»">Начало ← плеер</button>
-            <button onClick={() => seekToField('start')} style={capBtnGray} title="Перемотать плеер на время из поля «Начало» (воспроизведение продолжается)">→ Начало {capDraft.start || '—'}</button>
-            <button onClick={() => captureTo('end')} style={capBtnStyle} title="Записать текущее время плеера в поле «Конец»">Конец ← плеер</button>
-            <button onClick={() => seekToField('end')} style={capBtnGray} title="Перемотать плеер на время из поля «Конец» (воспроизведение продолжается)">→ Конец {capDraft.end || '—'}</button>
+            <div style={{ display: 'flex', gap: '4px', alignItems: 'stretch' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                <button onClick={() => nudgeTime('start', 1)} title="+1 сек"
+                  style={{ ...capBtnGray, flex: 1, padding: '0 8px', margin: 0, fontSize: '9px', lineHeight: '1.1' }}>▲</button>
+                <button onClick={() => nudgeTime('start', -1)} title="−1 сек"
+                  style={{ ...capBtnGray, flex: 1, padding: '0 8px', margin: 0, fontSize: '9px', lineHeight: '1.1' }}>▼</button>
+              </div>
+              <button onClick={() => seekToField('start')} style={{ ...capBtnGray, flex: 1 }} title="Перемотать плеер на время из поля «Начало» (воспроизведение продолжается)">→ Начало {capDraft.start || '—'}</button>
+            </div>
             <button onClick={() => captureTo('thumb')} style={capBtnStyle} title="Записать текущее время плеера в поле «Скрин»; если Скрин перешагнул Конец — Конец = Скрин + 1 сек">Скрин ← плеер</button>
-            <button onClick={() => seekToField('thumb')} style={capBtnGray} title="Перемотать плеер на время из поля «Скрин» и поставить на паузу — сверить кадр">→ Скрин {capDraft.thumb || '—'}</button>
+            <div style={{ display: 'flex', gap: '4px', alignItems: 'stretch' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                <button onClick={() => nudgeTime('thumb', 1)} title="+1 сек"
+                  style={{ ...capBtnGray, flex: 1, padding: '0 8px', margin: 0, fontSize: '9px', lineHeight: '1.1' }}>▲</button>
+                <button onClick={() => nudgeTime('thumb', -1)} title="−1 сек"
+                  style={{ ...capBtnGray, flex: 1, padding: '0 8px', margin: 0, fontSize: '9px', lineHeight: '1.1' }}>▼</button>
+              </div>
+              <button onClick={() => seekToField('thumb')} style={{ ...capBtnGray, flex: 1 }} title="Перемотать плеер на время из поля «Скрин» и поставить на паузу — сверить кадр">→ Скрин {capDraft.thumb || '—'}</button>
+            </div>
+            <button onClick={() => captureTo('end')} style={capBtnStyle} title="Записать текущее время плеера в поле «Конец»">Конец ← плеер</button>
+            <div style={{ display: 'flex', gap: '4px', alignItems: 'stretch' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                <button onClick={() => nudgeTime('end', 1)} title="+1 сек"
+                  style={{ ...capBtnGray, flex: 1, padding: '0 8px', margin: 0, fontSize: '9px', lineHeight: '1.1' }}>▲</button>
+                <button onClick={() => nudgeTime('end', -1)} title="−1 сек"
+                  style={{ ...capBtnGray, flex: 1, padding: '0 8px', margin: 0, fontSize: '9px', lineHeight: '1.1' }}>▼</button>
+              </div>
+              <button onClick={() => seekToField('end')} style={{ ...capBtnGray, flex: 1 }} title="Перемотать плеер на время из поля «Конец» (воспроизведение продолжается)">→ Конец {capDraft.end || '—'}</button>
+            </div>
             {/* Сохранить фрагмент — всегда, пока открыт фрагмент: пульт — рабочая
                 поверхность нарезки, и для карточки, выбранной в дереве, форма на странице
                 черновик не отражает. Роут один (по id фрагмента), drafts — общее состояние,
